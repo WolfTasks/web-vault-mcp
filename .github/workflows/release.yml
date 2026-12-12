@@ -1,10 +1,12 @@
 name: release
 
 # Tag v<version> (matching pyproject.toml) builds, tests and publishes the setup as a GitHub release.
-# workflow_dispatch builds and tests only and keeps the setup as a workflow artifact.
+# Pull requests and workflow_dispatch build and test only and keep the setup as a workflow artifact.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -77,7 +79,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
