@@ -41,6 +41,8 @@ class Site:
             raise SiteError("auth 'basic' requires a username")
         if self.auth == "header" and not self.header_name:
             raise SiteError("auth 'header' requires a header_name")
+        if self.proxy is not None:
+            self._validate_proxy(self.proxy)
         object.__setattr__(self, "read_post_paths", tuple(self.read_post_paths))
         if any(not p.startswith("/") for p in self.read_post_paths):
             raise SiteError("read_post_paths must start with '/'")
@@ -66,6 +68,20 @@ class Site:
         if parts.query or parts.fragment or "?" in url or "#" in url:
             raise SiteError("base_url must not contain query or fragment")
         return url.rstrip("/")
+
+    @staticmethod
+    def _validate_proxy(proxy: str) -> None:
+        # Messages never include the value: it could carry credentials.
+        try:
+            parts = urlsplit(proxy)
+            host = parts.hostname
+            parts.port  # noqa: B018 - raises ValueError on a bad port
+        except ValueError as e:
+            raise SiteError("invalid proxy URL") from e
+        if parts.scheme not in ("http", "https", "socks5") or not host:
+            raise SiteError("proxy must be an http, https or socks5 URL with a host")
+        if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+            raise SiteError("proxy must not contain credentials (user:pass@)")
 
     def to_json(self) -> str:
         data = asdict(self)

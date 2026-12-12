@@ -149,3 +149,10 @@ def test_serve_calls_run(store, monkeypatch):
     monkeypatch.setattr(web_vault.server, "run", lambda: calls.append(1))
     assert run(store, ["serve"]) == 0
     assert calls == [1]
+
+
+def test_add_rejects_proxy_with_userinfo_without_printing_it(store, capsys):
+    assert run(store, add_args("x", "--proxy", "http://u:p4ss@h:8080")) != 0
+    out = capsys.readouterr()
+    assert "p4ss" not in out.out + out.err and "h:8080" not in out.out + out.err
+    assert store.names() == []

@@ -63,3 +63,24 @@ def test_read_post_paths_must_start_with_slash():
     with pytest.raises(SiteError):
         Site(name="x", base_url="https://a.example", auth="bearer", secret="longenough",
              read_post_paths=("search",))
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "http://u:p@proxy.example:8080",
+        "http://user@proxy.example:8080",
+        "ftp://proxy.example:8080",
+        "proxy.example:8080",
+        "http://",
+    ],
+)
+def test_invalid_proxy_rejected_without_echo(proxy):
+    with pytest.raises(SiteError) as e:
+        Site(name="x", base_url="https://a.example", auth="bearer", secret="longenough", proxy=proxy)
+    assert "proxy.example" not in str(e.value) and "u:p" not in str(e.value)
+
+
+@pytest.mark.parametrize("proxy", ["http://p:8080", "https://p", "socks5://p:1080"])
+def test_valid_proxy_accepted(proxy):
+    Site(name="x", base_url="https://a.example", auth="bearer", secret="longenough", proxy=proxy)
