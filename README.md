@@ -35,6 +35,8 @@ Dev-Extras (`pip install -e .[dev]`) nur für die Entwicklung (Tests). Alternati
 
 ### Rezepte
 
+Die Beispiele setzen voraus, dass das venv aktiv ist (`.venv\Scripts\activate`); sonst `.venv\Scripts\web-vault.exe` statt `web-vault` verwenden.
+
 ```bat
 :: Jira Data Center / Server: Personal Access Token (Bearer)
 web-vault add jira --url https://jira.firma.example --auth bearer --preset jira-dc --description "Jira DC"
@@ -57,7 +59,7 @@ web-vault add gitlab --url https://gitlab.firma.example --auth bearer --preset g
 web-vault add wrike --url https://www.wrike.com --auth bearer --preset wrike
 ```
 
-Hinweise: Interne Zertifizierungsstellen mit `--ca-file`, Firmen-Proxy mit `--proxy`. Für reine Lese-Seiten am besten ein Token mit nur lesenden Rechten verwenden und zusätzlich `--read-only` setzen.
+Hinweise: Der Proxy darf keine Zugangsdaten in der URL enthalten (`user:pass@` wird abgelehnt); erlaubt sind http, https und socks5. Interne Zertifizierungsstellen mit `--ca-file`, Firmen-Proxy mit `--proxy`. Für reine Lese-Seiten am besten ein Token mit nur lesenden Rechten verwenden und zusätzlich `--read-only` setzen.
 
 ## Einbindung in Claude Code
 
@@ -115,7 +117,8 @@ Gegen das Auslesen des Anmeldeinformationsspeichers durch Claude selbst. Die Syn
 
 1. Unterstützt der Client Elicitation (Claude Code), erscheint ein Formular mit Seite, Methode, URL und (bereinigtem) Body; bestätigen oder ablehnen.
 2. Sonst öffnet sich ein Windows-Dialog; Vorgabe ist „Nein“.
-3. Ablehnung, Abbruch oder Fehler: es wird nichts gesendet. Jeder Versuch kommt als Zeile (ohne Body) in `%LOCALAPPDATA%\web-vault-mcp\audit.log`.
+3. Ablehnung, Abbruch oder Fehler: es wird nichts gesendet. Protokolliert (eine Zeile ohne Body in `%LOCALAPPDATA%\web-vault-mcp\audit.log`) werden alle Versuche, die bis zur Bestätigung gelangt sind, außer wenn die Elicitation selbst mit einem Fehler scheitert. Ablehnungen davor (Seite schreibgeschützt, Pfad, Header oder Methode nicht erlaubt) werden nicht protokolliert.
+4. Weiterleitungen (3xx) folgt der Server nur bei GET (gleicher Ursprung, innerhalb des Basispfads). Nach einem Schreibzugriff folgt er nie: Claude bekommt Status, Location und einen Hinweis und kann eine neue Anfrage stellen, die erneut bestätigt wird.
 
 Dies ist in den Tests geprüft, muss aber **einmal live in Claude Code** verifiziert werden: erster Schreibzugriff gegen ein harmloses Ziel, z. B. ein Kommentar an einem Test-Ticket.
 
@@ -130,7 +133,7 @@ Startet `web-vault serve` mit einem leeren Test-Schlüsselbund (`PYTHON_KEYRING_
 ## Bekannte Grenzen
 
 - Scheitert die Elicitation selbst mit einem Fehler, entsteht keine Audit-Zeile (gesendet wird dann trotzdem nichts).
-- Antworten werden bei 200 000 Zeichen abgeschnitten.
+- Antworten werden bei 80 000 Zeichen abgeschnitten.
 - Nur Token/Passwörter; Anmeldung per Browser (OAuth/SSO) wird noch nicht unterstützt.
 - GitHub-GraphQL ist bewusst nicht als Lese-POST vorgesehen.
 - Schutz gegen Prozesse desselben Windows-Benutzers nur als Hürde (siehe Bedrohungsmodell).
