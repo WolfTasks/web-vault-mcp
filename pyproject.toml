@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "web-vault-mcp"
+version = "0.1.0"
+description = "Local MCP server that keeps website credentials in the Windows Credential Manager"
+requires-python = ">=3.12"
+dependencies = ["mcp>=1.10", "httpx", "keyring", "truststore"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "respx"]
+
+[project.scripts]
+web-vault = "web_vault.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/web_vault"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

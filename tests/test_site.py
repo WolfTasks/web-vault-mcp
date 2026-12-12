@@ -1,0 +1,65 @@
+import pytest
+
+from web_vault.site import Site, SiteError
+
+
+def test_roundtrip_json(jira_site):
+    assert Site.from_json("firmen-jira", jira_site.to_json()) == jira_site
+
+
+def test_repr_and_public_view_hide_secret(jira_site):
+    assert "pat-SECRET" not in repr(jira_site)
+    assert "secret" not in jira_site.public_view()
+    assert "pat-SECRET" not in str(jira_site.public_view())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://jira.example.com",
+        "ftp://x",
+        "https://",
+        "jira.example.com",
+        "https://user:pw@jira.example.com",
+        "https://jira.example.com/?a=1",
+    ],
+)
+def test_invalid_base_url(url):
+    with pytest.raises(SiteError):
+        Site(name="x", base_url=url, auth="bearer", secret="longenough")
+
+
+def test_http_allowed_for_localhost():
+    Site(name="x", base_url="http://localhost:8080", auth="bearer", secret="longenough")
+
+
+def test_basic_requires_username():
+    with pytest.raises(SiteError):
+        Site(name="x", base_url="https://a.example", auth="basic", secret="longenough")
+
+
+def test_header_requires_header_name():
+    with pytest.raises(SiteError):
+        Site(name="x", base_url="https://a.example", auth="header", secret="longenough")
+
+
+@pytest.mark.parametrize("name", ["", "__index__", "a b", "Ä", "x" * 65])
+def test_invalid_names(name):
+    with pytest.raises(SiteError):
+        Site(name=name, base_url="https://a.example", auth="bearer", secret="longenough")
+
+
+def test_trailing_slash_stripped():
+    s = Site(name="x", base_url="https://a.example/api/", auth="bearer", secret="longenough")
+    assert s.base_url == "https://a.example/api"
+
+
+def test_public_view_shows_host_and_base_path_only():
+    s = Site(name="x", base_url="https://a.example:8443/api", auth="bearer", secret="longenough")
+    assert s.public_view()["base_url"] == "a.example:8443/api"
+
+
+def test_read_post_paths_must_start_with_slash():
+    with pytest.raises(SiteError):
+        Site(name="x", base_url="https://a.example", auth="bearer", secret="longenough",
+             read_post_paths=("search",))
