@@ -38,3 +38,24 @@ def test_get_invalid_name_does_not_read_keyring(fake_keyring, jira_site):
             s.get(bad)
         assert e.value.available == [jira_site.name]
     assert spy.lookups == ["__index__"] * 3  # only the index, never the bad name
+
+
+def test_purge_removes_all(fake_keyring, jira_site, cloud_site):
+    store = SiteStore(fake_keyring)
+    store.put(jira_site)
+    store.put(cloud_site)
+    assert store.purge() == 2
+    assert store.names() == []
+    assert fake_keyring._data == {}
+
+
+def test_purge_with_dangling_index(fake_keyring, jira_site):
+    store = SiteStore(fake_keyring)
+    store.put(jira_site)
+    fake_keyring.delete_password("web-vault-mcp", "firmen-jira")
+    assert store.purge() == 1
+    assert fake_keyring._data == {}
+
+
+def test_purge_empty_store(fake_keyring):
+    assert SiteStore(fake_keyring).purge() == 0

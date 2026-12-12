@@ -42,6 +42,9 @@ def _build_parser() -> argparse.ArgumentParser:
         sub.add_parser(cmd, help=text).add_argument("name")
     sub.add_parser("list", help="Seiten auflisten (ohne Token)")
     sub.add_parser("serve", help="MCP-Server über stdio starten")
+    sub.add_parser("gui", help="Verwaltungsfenster öffnen")
+    purge = sub.add_parser("purge", help="Alle Seiten und Token löschen")
+    purge.add_argument("--yes", action="store_true", help="ohne Rückfrage")
     return parser
 
 
@@ -115,6 +118,23 @@ def _cmd_test(args, store: SiteStore) -> int:
     return 0 if ok else 1
 
 
+def _cmd_purge(args, store: SiteStore, input_fn) -> int:
+    if not args.yes:
+        answer = input_fn(t("cli.purge_prompt", count=len(store.names()))).strip().lower()
+        if answer not in ("j", "ja", "y", "yes"):
+            print(t("cli.purge_cancelled"))
+            return 1
+    print(t("cli.purged", count=store.purge()))
+    return 0
+
+
+def _cmd_gui() -> int:
+    from web_vault import gui
+
+    gui.run_gui()
+    return 0
+
+
 def _cmd_serve() -> int:
     from web_vault import server
 
@@ -127,10 +147,13 @@ def main(
     *,
     store: SiteStore | None = None,
     getpass_fn=getpass.getpass,
+    input_fn=input,
 ) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "serve":
         return _cmd_serve()
+    if args.command == "gui":
+        return _cmd_gui()
     store = store if store is not None else SiteStore()
     try:
         match args.command:
@@ -142,6 +165,8 @@ def main(
                 return _cmd_remove(args, store)
             case "list":
                 return _cmd_list(store)
+            case "purge":
+                return _cmd_purge(args, store, input_fn)
             case _:
                 return _cmd_test(args, store)
     except SiteNotFound as e:

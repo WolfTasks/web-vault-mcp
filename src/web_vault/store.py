@@ -54,3 +54,13 @@ class SiteStore:
         except PasswordDeleteError:
             pass
         self._write_index([n for n in names if n != name])
+
+    def purge(self) -> int:
+        """Delete every site and the index; entries already missing are ignored."""
+        names = self.names()
+        for key in [*names, INDEX_KEY]:
+            try:
+                self._kr.delete_password(SERVICE, key)
+            except PasswordDeleteError:
+                pass
+        return len(names)

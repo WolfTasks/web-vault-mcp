@@ -61,6 +61,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.unknown": "Unbekannte Seite '{name}'. Verfügbar: {available}",
         "cli.none": "(keine)",
         "cli.error": "Fehler: {error}",
+        "cli.purge_prompt": "Alle {count} Seiten samt Token löschen? [j/N] ",
+        "cli.purged": "{count} Seiten gelöscht.",
+        "cli.purge_cancelled": "Abgebrochen, nichts gelöscht.",
     },
     "en": {
         "site.name": "Invalid name: only a–z, 0–9 and '-', 1–64 characters, starting with a letter or digit.",
@@ -109,6 +112,9 @@ MESSAGES: dict[str, dict[str, str]] = {
         "cli.unknown": "Unknown site '{name}'. Available: {available}",
         "cli.none": "(none)",
         "cli.error": "Error: {error}",
+        "cli.purge_prompt": "Delete all {count} sites including their tokens? [y/N] ",
+        "cli.purged": "{count} sites deleted.",
+        "cli.purge_cancelled": "Cancelled, nothing deleted.",
     },
 }
 

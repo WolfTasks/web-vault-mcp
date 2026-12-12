@@ -163,3 +163,29 @@ def test_cli_english(store, capsys, monkeypatch):
     assert run(store, add_args(), answer="short") != 0
     err = capsys.readouterr().err
     assert "token" in err.lower() and "zu kurz" not in err
+
+
+def test_cli_purge_requires_confirmation(store):
+    assert run(store, add_args()) == 0
+    assert main(["purge"], store=store, input_fn=lambda prompt="": "") != 0
+    assert store.names() == ["firmen-jira"]
+
+
+def test_cli_purge_confirmed(store):
+    assert run(store, add_args()) == 0
+    assert main(["purge"], store=store, input_fn=lambda prompt="": "j") == 0
+    assert store.names() == []
+
+
+def test_cli_purge_yes(store):
+    assert run(store, add_args()) == 0
+    assert main(["purge", "--yes"], store=store, input_fn=lambda prompt="": pytest.fail("asked")) == 0
+    assert store.names() == []
+
+
+def test_module_entrypoint():
+    import subprocess
+    import sys
+
+    result = subprocess.run([sys.executable, "-m", "web_vault", "--help"], capture_output=True, text=True)
+    assert result.returncode == 0 and "purge" in result.stdout and "gui" in result.stdout
