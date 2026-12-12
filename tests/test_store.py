@@ -19,3 +19,22 @@ def test_get_unknown_lists_available(fake_keyring, jira_site):
     with pytest.raises(SiteNotFound) as e:
         s.get("firmen-jria")
     assert e.value.available == [jira_site.name]
+
+
+def test_get_invalid_name_does_not_read_keyring(fake_keyring, jira_site):
+    class Spy:
+        def __init__(self, inner):
+            self.inner, self.lookups = inner, []
+
+        def get_password(self, service, username):
+            self.lookups.append(username)
+            return self.inner.get_password(service, username)
+
+    s = SiteStore(fake_keyring)
+    s.put(jira_site)
+    s._kr = spy = Spy(fake_keyring)
+    for bad in ("../x", "__index__", "A b"):
+        with pytest.raises(SiteNotFound) as e:
+            s.get(bad)
+        assert e.value.available == [jira_site.name]
+    assert spy.lookups == ["__index__"] * 3  # only the index, never the bad name

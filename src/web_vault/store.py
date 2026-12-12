@@ -8,7 +8,7 @@ import keyring
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
 
-from web_vault.site import INDEX_KEY, Site
+from web_vault.site import _NAME_RE, INDEX_KEY, Site
 
 SERVICE = "web-vault-mcp"
 
@@ -35,7 +35,8 @@ class SiteStore:
         self._kr.set_password(SERVICE, INDEX_KEY, json.dumps(sorted(set(names))))
 
     def get(self, name: str) -> Site:
-        raw = self._kr.get_password(SERVICE, name) if name != INDEX_KEY else None
+        valid = _NAME_RE.fullmatch(name) is not None and name != INDEX_KEY
+        raw = self._kr.get_password(SERVICE, name) if valid else None
         if raw is None:
             raise SiteNotFound(name, self.names())
         return Site.from_json(name, raw)
