@@ -3,29 +3,18 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import getpass
 import sys
 from dataclasses import replace
 
-from web_vault.http_exec import execute
+from web_vault.forms import PRESETS, FormError, check_secret, connection_test
+from web_vault.i18n import site_error_text, t
 from web_vault.site import Site, SiteError
 from web_vault.store import SiteNotFound, SiteStore
 
-MIN_SECRET_LENGTH = 8
-
-PRESETS: dict[str, tuple[str, ...]] = {
-    "jira-dc": ("/rest/api/2/search",),
-    "jira-cloud": ("/rest/api/3/search/jql",),
-    "confluence": (),
-    "github": (),  # GraphQL bewusst nicht
-    "gitlab": (),
-    "wrike": (),
-}
-
 
 class CliError(Exception):
-    """User-facing error (message is German and never contains a secret)."""
+    """User-facing error (translated message that never contains a secret)."""
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -58,20 +47,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _ask_secret(getpass_fn, prompt: str) -> str:
     secret = getpass_fn(prompt)
-    if secret != secret.strip():
-        raise CliError("Das Token beginnt oder endet mit Leerzeichen/Zeilenumbruch (Einfüge-Fehler?).")
-    if "\n" in secret or "\r" in secret:
-        raise CliError("Das Token enthält einen Zeilenumbruch (Einfüge-Fehler?).")
-    if len(secret) < MIN_SECRET_LENGTH:
-        raise CliError(f"Das Token ist zu kurz (mindestens {MIN_SECRET_LENGTH} Zeichen).")
+    try:
+        check_secret(secret)
+    except FormError as e:
+        raise CliError(e.text) from None
     return secret
 
 
 def _cmd_add(args, store: SiteStore, getpass_fn) -> int:
     if args.name in store.names():
-        raise CliError(f"Die Seite '{args.name}' existiert bereits; zum Ändern des Tokens: web-vault set-secret {args.name}")
-    paths = tuple(args.read_post_paths) or PRESETS.get(args.preset, ())
-    secret = _ask_secret(getpass_fn, f"Token für '{args.name}' (Eingabe verdeckt): ")
+        raise CliError(t("cli.exists", name=args.name))
+    paths = tuple(args.read_post_paths) or (PRESETS[args.preset].read_post_paths if args.preset else ())
+    secret = _ask_secret(getpass_fn, t("cli.prompt_secret", name=args.name))
     try:
         site = Site(
             name=args.name,
@@ -87,34 +74,35 @@ def _cmd_add(args, store: SiteStore, getpass_fn) -> int:
             proxy=args.proxy,
         )
     except SiteError as e:
-        raise CliError(f"Ungültige Seitenkonfiguration: {e}") from None
+        raise CliError(t("cli.invalid_site", error=site_error_text(e))) from None
     store.put(site)
-    print(f"Seite '{site.name}' gespeichert.")
+    print(t("cli.saved", name=site.name))
     return 0
 
 
 def _cmd_set_secret(args, store: SiteStore, getpass_fn) -> int:
     site = store.get(args.name)
-    secret = _ask_secret(getpass_fn, f"Neues Token für '{args.name}' (Eingabe verdeckt): ")
+    secret = _ask_secret(getpass_fn, t("cli.prompt_new_secret", name=args.name))
     store.put(replace(site, secret=secret))
-    print(f"Token für '{args.name}' ersetzt.")
+    print(t("cli.secret_replaced", name=args.name))
     return 0
 
 
 def _cmd_remove(args, store: SiteStore) -> int:
     store.remove(args.name)
-    print(f"Seite '{args.name}' entfernt.")
+    print(t("cli.removed", name=args.name))
     return 0
 
 
 def _cmd_list(store: SiteStore) -> int:
     names = store.names()
     if not names:
-        print("Keine Seiten konfiguriert.")
+        print(t("cli.no_sites"))
         return 0
     for name in names:
         v = store.get(name).public_view()
-        line = f"{v['name']}  {v['base_url']}  auth={v['auth']}  read_only={'ja' if v['read_only'] else 'nein'}"
+        read_only = t("cli.yes") if v["read_only"] else t("cli.no")
+        line = t("cli.list_line", name=v["name"], url=v["base_url"], auth=v["auth"], read_only=read_only)
         if v["description"]:
             line += f"  {v['description']}"
         print(line)
@@ -122,11 +110,9 @@ def _cmd_list(store: SiteStore) -> int:
 
 
 def _cmd_test(args, store: SiteStore) -> int:
-    result = asyncio.run(execute(store.get(args.name), "GET", "/"))
-    print(f"Status: {result.status}")
-    if result.note:
-        print(f"Hinweis: {result.note}")
-    return 0 if 200 <= result.status < 400 else 1
+    ok, text = connection_test(store, args.name)
+    print(text)
+    return 0 if ok else 1
 
 
 def _cmd_serve() -> int:
@@ -159,11 +145,11 @@ def main(
             case _:
                 return _cmd_test(args, store)
     except SiteNotFound as e:
-        available = ", ".join(e.available) or "(keine)"
-        print(f"Unbekannte Seite '{e.name}'. Verfügbar: {available}", file=sys.stderr)
+        available = ", ".join(e.available) or t("cli.none")
+        print(t("cli.unknown", name=e.name, available=available), file=sys.stderr)
         return 1
     except CliError as e:
-        print(f"Fehler: {e}", file=sys.stderr)
+        print(t("cli.error", error=e), file=sys.stderr)
         return 1
 
 

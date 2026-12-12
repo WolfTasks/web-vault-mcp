@@ -156,3 +156,10 @@ def test_add_rejects_proxy_with_userinfo_without_printing_it(store, capsys):
     out = capsys.readouterr()
     assert "p4ss" not in out.out + out.err and "h:8080" not in out.out + out.err
     assert store.names() == []
+
+
+def test_cli_english(store, capsys, monkeypatch):
+    monkeypatch.setenv("WEB_VAULT_LANG", "en")
+    assert run(store, add_args(), answer="short") != 0
+    err = capsys.readouterr().err
+    assert "token" in err.lower() and "zu kurz" not in err
