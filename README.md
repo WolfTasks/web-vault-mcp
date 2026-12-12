@@ -1,77 +1,94 @@
 # web-vault-mcp
 
-Lokaler MCP-Server (stdio), der Zugangsdaten für Webseiten und Web-APIs (Jira, Confluence, GitHub, GitLab, Wrike, ...) im Windows-Anmeldeinformationsspeicher hält. Claude Code ruft die Seiten über drei Tools auf (`list_sites`, `web_read`, `web_write`), sieht die Token aber nie.
+**English** · [Deutsch](README.de.md)
 
-## Bedrohungsmodell
+A local MCP server (stdio) that keeps credentials for websites and web APIs (Jira, Confluence, GitHub, GitLab, Wrike, ...) in the Windows Credential Manager. Claude Code reaches the sites through three tools (`list_sites`, `web_read`, `web_write`) but never sees the tokens.
 
-Token werden nur im eigenen Terminal verdeckt eingegeben, liegen im Anmeldeinformationsspeicher und werden vom Server erst beim Request eingesetzt; Antworten und Fehlermeldungen werden von Token-Varianten bereinigt, und `site`/`path` können keine fremde Adresse ansteuern (kein Token-Abfluss an andere Hosts). Jeder Schreibzugriff muss einzeln bestätigt werden. **Nicht** geschützt ist man gegen ein absichtlich bösartiges Programm unter demselben Windows-Benutzer: Der Anmeldeinformationsspeicher ist für jeden Prozess dieses Benutzers lesbar. Die Deny-Regeln unten sind dagegen nur eine Hürde, kein Schloss; eine echte Trennung bräuchte einen eigenen Windows-Benutzer.
+## Threat model
+
+Tokens are only entered, hidden, in your own window or terminal, are stored in the Credential Manager and are inserted by the server only when it sends a request. Responses and error messages are scrubbed of token variants, and `site`/`path` cannot point to another address (no token leaks to other hosts). Every write must be confirmed individually. You are **not** protected against a deliberately malicious program running as the same Windows user: the Credential Manager is readable by every process of that user. The deny rules below are a hurdle against that, not a lock; real separation would need a separate Windows user.
 
 ## Installation
 
-Voraussetzung: Python >= 3.12 (getestet mit 3.14), Windows.
+Requirements: Windows 10/11 (x64). Python is not needed; it is included in the setup.
+
+1. Download `web-vault-setup-<version>.exe` from the [releases page](https://github.com/WolfTasks/web-vault-mcp/releases). Optionally compare the checksum: `certutil -hashfile web-vault-setup-<version>.exe SHA256` against the `.sha256` file.
+2. Run the setup. It is not signed (yet), so Windows SmartScreen shows "Windows protected your PC": **More info → Run anyway**.
+3. It installs for your user only, without admin rights, to `%LOCALAPPDATA%\Programs\web-vault-mcp`.
+4. If Claude Code is installed, the setup offers **"Register with Claude Code"**. It runs:
+   ```bat
+   claude mcp add --scope user web-vault -- "%LOCALAPPDATA%\Programs\web-vault-mcp\python\python.exe" -m web_vault serve
+   ```
+   Without the checkbox (or if it fails), run this command yourself.
+5. You set the [permissions](#permissions) yourself; the setup does not change `~/.claude/settings.json`.
+
+**Updating:** install the new setup over the old one. Saved sites are kept.
+
+**Uninstalling:** via Windows Settings → Apps or the Start menu entry. The uninstaller asks whether to delete all saved sites and their tokens too (default: No) and removes the Claude Code entry if the setup created it.
+
+## Managing sites
+
+**Only in your own window or terminal, not through Claude and not via `!` in Claude Code**, otherwise your input ends up in the conversation.
+
+### Site manager window
+
+Start menu → **web-vault** (or `python -m web_vault gui`). Add sites, edit them, replace tokens, test the connection and remove sites. A **template** (Jira Data Center, Jira Cloud, Confluence, GitHub, GitLab, Wrike) fills in the authentication type and read POST paths and tells you what goes into user and token.
+
+The token field is always masked and cannot be copied. When editing it stays empty; leaving it empty keeps the stored token. At least 8 characters, no leading or trailing spaces, no line breaks (typical paste errors are rejected, not silently fixed).
+
+Window, setup and command line follow the Windows display language (German, otherwise English); `WEB_VAULT_LANG=de` or `en` forces a language.
+
+### Command line
+
+With the setup: `"%LOCALAPPDATA%\Programs\web-vault-mcp\python\python.exe" -m web_vault ...`; in a development install `web-vault ...`.
 
 ```bat
-python -m venv .venv
-.venv\Scripts\pip install -e .
-```
-
-Dev-Extras (`pip install -e .[dev]`) nur für die Entwicklung (Tests). Alternative: `uv tool install .`; der Pfad zu `web-vault.exe` ist dann der von `uv tool dir`/`uv tool update-shell` gemeldete.
-
-## Seiten anlegen
-
-**Nur in einem eigenen Terminal, nicht über Claude und nicht über `!` in Claude Code**, sonst landen Eingaben im Gesprächsverlauf. Das Token wird verdeckt abgefragt (mindestens 8 Zeichen, keine Leerzeichen/Zeilenumbrüche).
-
-```bat
-.venv\Scripts\web-vault.exe add NAME --url URL --auth bearer|basic|header [--user U] [--header-name H]
-        [--description TEXT] [--read-only] [--read-post-path PFAD]... [--ca-file PEM] [--proxy URL]
+web-vault add NAME --url URL --auth bearer|basic|header [--user U] [--header-name H]
+        [--description TEXT] [--read-only] [--read-post-path PATH]... [--ca-file PEM] [--proxy URL]
         [--preset jira-dc|jira-cloud|confluence|github|gitlab|wrike]
-.venv\Scripts\web-vault.exe list              :: Seiten ohne Token
-.venv\Scripts\web-vault.exe test NAME         :: GET /, nur Statuscode
-.venv\Scripts\web-vault.exe set-secret NAME   :: Token ersetzen
-.venv\Scripts\web-vault.exe remove NAME
+web-vault list              :: sites without tokens
+web-vault test NAME         :: GET /, status code only
+web-vault set-secret NAME   :: replace the token
+web-vault remove NAME
+web-vault purge [--yes]     :: delete all sites including tokens
+web-vault gui               :: site manager window
 ```
 
-`--preset` setzt nur die `read_post_paths` (POST-Endpunkte, die `web_read` als Lesezugriff erlaubt, z. B. Suche); mit `--read-post-path` lassen sie sich selbst festlegen. `--read-only` sperrt `web_write` für die Seite.
+`--preset` only sets the `read_post_paths` (POST endpoints that `web_read` allows as reads, e.g. search); `--read-post-path` sets them yourself. `--read-only` blocks `web_write` for the site.
 
-### Rezepte
-
-Die Beispiele setzen voraus, dass das venv aktiv ist (`.venv\Scripts\activate`); sonst `.venv\Scripts\web-vault.exe` statt `web-vault` verwenden.
+### Recipes
 
 ```bat
-:: Jira Data Center / Server: Personal Access Token (Bearer)
-web-vault add jira --url https://jira.firma.example --auth bearer --preset jira-dc --description "Jira DC"
+:: Jira Data Center / Server: personal access token (Bearer)
+web-vault add jira --url https://jira.example.com --auth bearer --preset jira-dc --description "Jira DC"
 
-:: Atlassian Cloud (Jira): E-Mail + API-Token (Basic)
-web-vault add jira-cloud --url https://DEINE-SEITE.atlassian.net --auth basic --user du@firma.example --preset jira-cloud
+:: Atlassian Cloud (Jira): email + API token (Basic)
+web-vault add jira-cloud --url https://YOUR-SITE.atlassian.net --auth basic --user you@example.com --preset jira-cloud
 
-:: Confluence Data Center: PAT (Bearer); Cloud: wie Jira Cloud mit --auth basic --user
-web-vault add confluence --url https://confluence.firma.example --auth bearer --preset confluence
+:: Confluence Data Center: PAT (Bearer); Cloud: like Jira Cloud with --auth basic --user
+web-vault add confluence --url https://confluence.example.com --auth bearer --preset confluence
 
-:: GitHub: Token (Bearer), API-Host
+:: GitHub: token (Bearer), API host
 web-vault add github --url https://api.github.com --auth bearer --preset github
 
-:: GitLab: Personal Access Token als Header ...
-web-vault add gitlab --url https://gitlab.firma.example --auth header --header-name PRIVATE-TOKEN --preset gitlab
-:: ... oder als Bearer
-web-vault add gitlab --url https://gitlab.firma.example --auth bearer --preset gitlab
+:: GitLab: personal access token as a header ...
+web-vault add gitlab --url https://gitlab.example.com --auth header --header-name PRIVATE-TOKEN --preset gitlab
+:: ... or as Bearer
+web-vault add gitlab --url https://gitlab.example.com --auth bearer --preset gitlab
 
-:: Wrike: permanentes Token (Bearer)
+:: Wrike: permanent token (Bearer)
 web-vault add wrike --url https://www.wrike.com --auth bearer --preset wrike
 ```
 
-Hinweise: Der Proxy darf keine Zugangsdaten in der URL enthalten (`user:pass@` wird abgelehnt); erlaubt sind http, https und socks5. Interne Zertifizierungsstellen mit `--ca-file`, Firmen-Proxy mit `--proxy`. Für reine Lese-Seiten am besten ein Token mit nur lesenden Rechten verwenden und zusätzlich `--read-only` setzen.
+Notes: the proxy must not contain credentials in its URL (`user:pass@` is rejected); http, https and socks5 are allowed. Internal certificate authorities with `--ca-file`, a corporate proxy with `--proxy`. For read-only sites, preferably use a token with read rights only and also set `--read-only`.
 
-## Einbindung in Claude Code
+## Using it from Claude Code
 
-Das Ändern der Claude-Code-Einstellungen und das Anlegen der Token sind **Wolfgangs eigene Schritte**; sie werden nicht durch Claude ausgeführt.
+Changing Claude Code's settings and creating the tokens are **your own steps**; Claude does not perform them. The setup creates the MCP entry if you want (see [Installation](#installation)).
 
-```bat
-claude mcp add --scope user web-vault -- C:\ABSOLUTER\PFAD\web-vault-mcp\.venv\Scripts\web-vault.exe serve
-```
+### Permissions
 
-### Berechtigungen (`~/.claude/settings.json`)
-
-Lesen darf ohne Rückfrage laufen, Schreiben nicht (`web_write` bewusst **nicht** in `allow`; die Bestätigung kommt zusätzlich vom Server):
+In `~/.claude/settings.json`: reads may run without asking, writes may not (`web_write` is deliberately **not** in `allow`; the server asks for confirmation on top of that):
 
 ```json
 {
@@ -84,11 +101,11 @@ Lesen darf ohne Rückfrage laufen, Schreiben nicht (`web_write` bewusst **nicht*
 }
 ```
 
-Hinweis: `web_read` erlaubt auch POST auf die `read_post_paths` der Seite (z. B. Suche) und ist dann ohne Rückfrage freigegeben.
+Note: `web_read` also allows POST to the site's `read_post_paths` (e.g. search), which is then allowed without asking too.
 
-### Deny-Regeln als Hürde
+### Deny rules as a hurdle
 
-Gegen das Auslesen des Anmeldeinformationsspeichers durch Claude selbst. Die Syntax wurde gegen die offizielle Dokumentation (https://code.claude.com/docs/en/permissions) geprüft: `Bash(...)`/`PowerShell(...)` mit `*` als Platzhalter an beliebiger Stelle, `Bash(cmd:*)` ist gleichbedeutend mit `Bash(cmd *)`; Deny wird vor Ask und Allow ausgewertet. Die Auswahl der Muster selbst ist ein Vorschlag.
+Against Claude itself reading the Credential Manager. The syntax was checked against the official documentation (https://code.claude.com/docs/en/permissions): `Bash(...)`/`PowerShell(...)` with `*` as a wildcard anywhere, `Bash(cmd:*)` is equivalent to `Bash(cmd *)`; deny is evaluated before ask and allow. The choice of patterns is a suggestion.
 
 ```json
 {
@@ -107,33 +124,48 @@ Gegen das Auslesen des Anmeldeinformationsspeichers durch Claude selbst. Die Syn
 }
 ```
 
-- Syntax bestätigt: alle Formen oben sind gültige Regelsyntax. `Bash(cmdkey:*)` aus der Spezifikation ist äquivalent zu `Bash(cmdkey *)`.
-- Ungeprüfter Vorschlag: die beiden zusätzlichen `PowerShell(cmdkey *)`/`PowerShell(vaultcmd *)`-Regeln sowie die Wirksamkeit der Muster gegen konkrete Umgehungen (z. B. `cmdkey.exe` über Pfad, `sh -c '...'`, Python-Einzeiler ohne das Wort `keyring`, Zugriff über `ctypes`/`advapi32`).
-- Die Dokumentation sagt selbst, dass Bash-Deny-Regeln den üblich geschriebenen Aufruf stoppen, aber **keine Sicherheitsgrenze** sind (andere Schreibweisen, `bash -c`, absolute Pfade umgehen sie). Dasselbe Windows-Konto kann den Speicher immer lesen: **Hürde, kein Schloss.**
+- Syntax confirmed: all forms above are valid rule syntax. `Bash(cmdkey:*)` is equivalent to `Bash(cmdkey *)`.
+- Unverified suggestion: the two extra `PowerShell(cmdkey *)`/`PowerShell(vaultcmd *)` rules, and how well the patterns hold against concrete bypasses (e.g. `cmdkey.exe` via a path, `sh -c '...'`, Python one-liners without the word `keyring`, access via `ctypes`/`advapi32`).
+- The documentation itself says Bash deny rules stop the usual spelling of a command but are **not a security boundary** (other spellings, `bash -c`, absolute paths get around them). The same Windows account can always read the store: **a hurdle, not a lock.**
 
-## Schreibzugriffe und Bestätigung
+## Writes and confirmation
 
-`web_write` (POST/PUT/PATCH/DELETE) fragt bei jedem Aufruf nach, bevor etwas gesendet wird:
+`web_write` (POST/PUT/PATCH/DELETE) asks every time before anything is sent:
 
-1. Unterstützt der Client Elicitation (Claude Code), erscheint ein Formular mit Seite, Methode, URL und (bereinigtem) Body; bestätigen oder ablehnen.
-2. Sonst öffnet sich ein Windows-Dialog; Vorgabe ist „Nein“.
-3. Ablehnung, Abbruch oder Fehler: es wird nichts gesendet. Protokolliert (eine Zeile ohne Body in `%LOCALAPPDATA%\web-vault-mcp\audit.log`) werden alle Versuche, die bis zur Bestätigung gelangt sind, außer wenn die Elicitation selbst mit einem Fehler scheitert. Ablehnungen davor (Seite schreibgeschützt, Pfad, Header oder Methode nicht erlaubt) werden nicht protokolliert.
-4. Weiterleitungen (3xx) folgt der Server nur bei GET (gleicher Ursprung, innerhalb des Basispfads). Nach einem Schreibzugriff folgt er nie: Claude bekommt Status, Location und einen Hinweis und kann eine neue Anfrage stellen, die erneut bestätigt wird.
+1. If the client supports elicitation (Claude Code), a form shows site, method, URL and the (scrubbed) body; confirm or decline.
+2. Otherwise a Windows dialog opens; the default is "No".
+3. Decline, cancel or error: nothing is sent. Every attempt that reached the confirmation is logged (one line without body in `%LOCALAPPDATA%\web-vault-mcp\audit.log`), except when the elicitation itself fails with an error. Rejections before that (site read-only, path, header or method not allowed) are not logged.
+4. The server follows redirects (3xx) only for GET (same origin, within the base path). After a write it never follows them: Claude gets the status, the Location and a note and can make a new request, which is confirmed again.
 
-Dies ist in den Tests geprüft, muss aber **einmal live in Claude Code** verifiziert werden: erster Schreibzugriff gegen ein harmloses Ziel, z. B. ein Kommentar an einem Test-Ticket.
+This is covered by the tests but must be verified **once live in Claude Code**: a first write against a harmless target, e.g. a comment on a test ticket.
 
-## Rauchtest
+## Development
+
+Requirements: Python >= 3.12 (tested with 3.14).
 
 ```bat
-.venv\Scripts\python scripts\smoke_stdio.py
+python -m venv .venv
+.venv\Scripts\pip install -e .[dev]
+.venv\Scripts\python -m pytest -q
 ```
 
-Startet `web-vault serve` mit einem leeren Test-Schlüsselbund (`PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring`), führt `initialize` und `tools/list` aus und prüft, dass genau `list_sites`, `web_read`, `web_write` vorhanden sind. Tests: `.venv\Scripts\python -m pytest -q`.
+Register a development install with `claude mcp add --scope user web-vault -- C:\ABSOLUTE\PATH\web-vault-mcp\.venv\Scripts\web-vault.exe serve`.
 
-## Bekannte Grenzen
+**Smoke test:** `.venv\Scripts\python scripts\smoke_stdio.py [COMMAND ARGS...]` starts the server (without arguments the venv's `web-vault.exe serve`) with an empty test keyring (`PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring`), runs `initialize` and `tools/list` and checks that exactly `list_sites`, `web_read`, `web_write` exist.
 
-- Scheitert die Elicitation selbst mit einem Fehler, entsteht keine Audit-Zeile (gesendet wird dann trotzdem nichts).
-- Antworten werden bei 80 000 Zeichen abgeschnitten.
-- Nur Token/Passwörter; Anmeldung per Browser (OAuth/SSO) wird noch nicht unterstützt.
-- GitHub-GraphQL ist bewusst nicht als Lese-POST vorgesehen.
-- Schutz gegen Prozesse desselben Windows-Benutzers nur als Hürde (siehe Bedrohungsmodell).
+**Building the setup:** `powershell -File installer\build.ps1` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php), e.g. `winget install JRSoftware.InnoSetup`). The script downloads the official Python MSI packages from python.org (SHA256 checked), extracts them without installing, installs the dependencies from `installer\requirements.txt` (with hashes) and builds `dist\web-vault-setup-<version>.exe`. `-SkipInstaller` builds only `build\app`. To update dependencies: `pip-compile --generate-hashes --strip-extras --allow-unsafe -o installer\requirements.txt installer\requirements.in`.
+
+**Release:** bump the version in `pyproject.toml`, push the tag `v<version>`; GitHub Actions tests, builds, test-installs and publishes the setup and its checksum as a release.
+
+## Known limitations
+
+- The setup is not signed (SmartScreen warning on first run).
+- If the elicitation itself fails with an error, no audit line is written (nothing is sent either way).
+- Responses are cut off at 80,000 characters.
+- Tokens/passwords only; browser sign-in (OAuth/SSO) is not supported yet.
+- GitHub GraphQL is deliberately not provided as a read POST.
+- Protection against processes of the same Windows user is only a hurdle (see threat model).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
