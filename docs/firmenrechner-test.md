@@ -48,11 +48,9 @@ wsl --version
 Dafür brauchst du ein Python unter Windows. Am einfachsten installierst du web-vault 0.2.0 aus dem
 Release, denn das ist später ohnehin nötig:
 
-- Datei: `web-vault-setup-0.2.0.exe` aus dem Release v0.2.0.
-  **Das Repo ist privat.** Der Link https://github.com/WolfTasks/web-vault-mcp/releases/tag/v0.2.0
-  funktioniert nur, wenn du im Browser mit deinem GitHub-Konto angemeldet bist. Ohne Anmeldung
-  zeigt er "404". Bring die Datei sonst auf einem anderen Weg mit, zum Beispiel per USB-Stick oder
-  aus deinem eigenen Cloud-Speicher, falls die Firma das erlaubt.
+- Download (öffentlich, keine Anmeldung nötig):
+  https://github.com/WolfTasks/web-vault-mcp/releases/tag/v0.2.0, Datei `web-vault-setup-0.2.0.exe`.
+  Sperrt die Firma GitHub-Downloads, bring die Datei auf einem anderen erlaubten Weg mit.
 - Prüfsumme (SHA256), damit du sicher bist, dass die Datei unverändert ist:
   `a8d6423f37d726bf0866b06337a73113fb6cf39d339e6b87c4b6c5822bd9ab57`.
   Prüfen in PowerShell: `Get-FileHash .\web-vault-setup-0.2.0.exe -Algorithm SHA256`
