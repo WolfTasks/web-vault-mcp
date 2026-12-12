@@ -47,7 +47,8 @@ def _split_path(path: str) -> tuple[str, str]:
         raise PathRejected("encoded slashes are not allowed in the path")
     if "\\" in decoded or "//" in decoded:
         raise PathRejected("path contains a backslash or an empty segment")
-    if any(seg in (".", "..") for seg in decoded.split("/")):
+    # Servlet containers strip ";params" before normalising, so "..;" means "..".
+    if any(seg.partition(";")[0] in (".", "..") for seg in decoded.split("/")):
         raise PathRejected("path contains '.' or '..' segments")
     return raw_path, query
 
