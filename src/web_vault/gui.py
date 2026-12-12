@@ -44,7 +44,11 @@ class _Dialog(tk.Toplevel):
         bar.grid(row=row + 1, column=0, columnspan=2, sticky="e", pady=(8, 0))
         ttk.Button(bar, text=t("gui.cancel"), command=self.cancel).pack(side="right")
         ttk.Button(bar, text=t("gui.save"), command=self.submit, default="active").pack(side="right", padx=(0, 6))
-        self.bind("<Return>", lambda _e: self.submit())
+        self.bind("<Return>", self._on_return)
+
+    def _on_return(self, event: tk.Event) -> None:
+        if not isinstance(event.widget, tk.Text):  # Enter in a multi-line box adds a line
+            self.submit()
 
     def _clear_secret(self) -> None:
         self.secret_entry.delete(0, "end")
@@ -241,6 +245,8 @@ class MainWindow:
         self.root = root
         self.store = store
         self._results: queue.Queue[tuple[bool, str]] = queue.Queue()
+        self._testing = False
+        root.report_callback_exception = self._report_error
         frame = ttk.Frame(root, padding=10)
         frame.pack(fill="both", expand=True)
         columns = ("name", "url", "auth", "read_only")
@@ -267,6 +273,10 @@ class MainWindow:
         self.test_button = self.selection_buttons[2]
         self.refresh()
 
+    def _report_error(self, exc_type, _exc, _tb) -> None:
+        # pythonw has no stderr; the message itself is not shown because it could contain a token.
+        messagebox.showerror("web-vault", t("gui.unexpected_error", error=exc_type.__name__), parent=self.root)
+
     def refresh(self) -> None:
         self.tree.delete(*self.tree.get_children())
         for name in self.store.names():
@@ -286,6 +296,8 @@ class MainWindow:
         state = "normal" if self.selected() else "disabled"
         for button in self.selection_buttons:
             button.configure(state=state)
+        if self._testing:
+            self.test_button.configure(state="disabled")
 
     def _run_dialog(self, dialog: _Dialog) -> None:
         dialog.grab_set()
@@ -297,8 +309,15 @@ class MainWindow:
 
     def edit(self) -> None:
         name = self.selected()
-        if name:
-            self._run_dialog(SiteDialog(self.root, self.store, self.store.get(name)))
+        if not name:
+            return
+        try:
+            site = self.store.get(name)
+        except SiteNotFound:
+            messagebox.showwarning("web-vault", t("gui.site_gone"), parent=self.root)
+            self.refresh()
+            return
+        self._run_dialog(SiteDialog(self.root, self.store, site))
 
     def replace_secret(self) -> None:
         name = self.selected()
@@ -315,8 +334,9 @@ class MainWindow:
 
     def test(self) -> None:
         name = self.selected()
-        if not name:
+        if not name or self._testing:
             return
+        self._testing = True
         self.test_button.configure(state="disabled")
 
         def work() -> None:
@@ -334,6 +354,7 @@ class MainWindow:
         except queue.Empty:
             self.root.after(100, self._poll_test, name)
             return
+        self._testing = False
         self._update_buttons()
         show = messagebox.showinfo if ok else messagebox.showwarning
         show(t("gui.test_title", name=name), text, parent=self.root)

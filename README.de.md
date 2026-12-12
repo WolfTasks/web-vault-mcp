@@ -19,7 +19,9 @@ Voraussetzung: Windows 10/11 (x64). Python wird nicht benötigt, es ist im Setup
    ```bat
    claude mcp add --scope user web-vault -- "%LOCALAPPDATA%\Programs\web-vault-mcp\python\python.exe" -m web_vault serve
    ```
-   Ohne den Haken (oder wenn es fehlschlägt) diesen Befehl selbst ausführen.
+   Ohne den Haken (oder wenn es fehlschlägt) diesen Befehl selbst ausführen. In PowerShell stattdessen `"$env:LOCALAPPDATA\Programs\web-vault-mcp\python\python.exe"` schreiben, weil PowerShell `%LOCALAPPDATA%` nicht auflöst.
+
+   Der Haken ersetzt einen vorhandenen Eintrag `web-vault` auf Benutzer-Ebene (z. B. eine Entwicklungsinstallation). Er ist vorab gesetzt; eine stille Installation (`/VERYSILENT`) trägt daher ebenfalls ein, außer mit `/TASKS=""`. Vor dem Aktualisieren Claude Code beenden, weil es die Python-Dateien des Servers geöffnet hält.
 5. Die [Berechtigungen](#berechtigungen) setzt du selbst; das Setup ändert `~/.claude/settings.json` nicht.
 
 **Aktualisieren:** neue Setup-Datei einfach darüber installieren. Gespeicherte Seiten bleiben erhalten.

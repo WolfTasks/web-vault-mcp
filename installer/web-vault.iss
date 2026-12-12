@@ -48,6 +48,8 @@ english.ClaudeFailed=Registering with Claude Code failed (exit code %1). Run thi
 german.ClaudeFailed=Das Eintragen in Claude Code ist fehlgeschlagen (Exit-Code %1). Bitte diesen Befehl selbst ausführen:%n%n%2
 english.PurgeQuestion=Also delete all saved sites and their tokens from the Windows Credential Manager?%n%nChoose No to keep them for a later installation.
 german.PurgeQuestion=Auch alle gespeicherten Seiten samt Token aus dem Windows-Anmeldeinformationsspeicher löschen?%n%nMit Nein bleiben sie für eine spätere Installation erhalten.
+english.PurgeFailed=The saved sites could not be deleted (exit code %1). They remain in the Windows Credential Manager: open Credential Manager > Windows Credentials and remove the entries named web-vault-mcp by hand.
+german.PurgeFailed=Die gespeicherten Seiten konnten nicht gelöscht werden (Exit-Code %1). Sie liegen weiter im Windows-Anmeldeinformationsspeicher: Anmeldeinformationsverwaltung > Windows-Anmeldeinformationen öffnen und die Einträge web-vault-mcp von Hand entfernen.
 
 [Tasks]
 Name: "claudecode"; Description: "{cm:RegisterClaude}"; Check: ClaudeFound
@@ -123,7 +125,10 @@ begin
   if CurUninstallStep <> usUninstall then
     Exit;
   if SuppressibleMsgBox(CustomMessage('PurgeQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
-    Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault purge --yes', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  begin
+    if not Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault purge --yes', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      SuppressibleMsgBox(FmtMessage(CustomMessage('PurgeFailed'), [IntToStr(Code)]), mbError, MB_OK, IDOK);
+  end;
   if RegValueExists(HKCU, 'Software\web-vault-mcp', 'RegisteredWithClaude') then
     RunCmd('claude mcp remove --scope user web-vault >nul 2>nul', Code);
 end;

@@ -108,3 +108,57 @@ def test_secret_dialog_replaces_token(root, store):
     dialog.secret_entry.insert(0, "new-SECRET-7890")
     assert dialog.submit() is True
     assert store.get("jira").secret == "new-SECRET-7890"
+
+
+def test_callback_errors_are_shown_without_message(root, store, monkeypatch):
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **kw: shown.append(text))
+    gui.MainWindow(root, store)
+    try:
+        raise RuntimeError("tok-SECRET-123456 leaked?")
+    except RuntimeError as e:
+        root.report_callback_exception(type(e), e, e.__traceback__)
+    assert len(shown) == 1 and "RuntimeError" in shown[0] and SECRET not in shown[0]
+
+
+def test_edit_of_removed_site_reports_and_refreshes(root, store, monkeypatch):
+    shown = []
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda title, text, **kw: shown.append(text))
+    add(store, "jira")
+    window = gui.MainWindow(root, store)
+    window.tree.selection_set("jira")
+    store.remove("jira")
+    window.edit()
+    assert shown and window.tree.get_children() == ()
+
+
+def test_return_in_paths_box_does_not_submit(root, store, monkeypatch):
+    # Synthetic key events are not delivered without real window focus on Windows,
+    # so the <Return> handler is called directly with the widget the key came from.
+    from types import SimpleNamespace
+
+    dialog = gui.SiteDialog(root, store, None)
+    calls = []
+    monkeypatch.setattr(dialog, "submit", lambda: calls.append(1))
+    assert dialog.bind("<Return>")
+    dialog._on_return(SimpleNamespace(widget=dialog.paths_text))
+    assert calls == []
+    dialog._on_return(SimpleNamespace(widget=dialog.field_widgets["url"]))
+    assert calls == [1]
+
+
+def test_test_button_stays_disabled_while_running(root, store, monkeypatch):
+    import threading
+
+    add(store, "jira")
+    release = threading.Event()
+    monkeypatch.setattr(gui.forms, "connection_test", lambda s, n: (release.wait(5), (True, "ok"))[1])
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **kw: None)
+    window = gui.MainWindow(root, store)
+    window.tree.selection_set("jira")
+    window._update_buttons()
+    window.test()
+    window.tree.selection_set("jira")
+    window._update_buttons()
+    assert str(window.test_button.cget("state")) == "disabled"
+    release.set()
