@@ -1,0 +1,5 @@
+# Runtime dependencies bundled into the installer (keep in sync with pyproject.toml)
+mcp>=2.3,<3
+httpx
+keyring
+truststore

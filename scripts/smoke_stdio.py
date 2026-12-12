@@ -1,7 +1,9 @@
 """Smoke test: start `web-vault serve` over stdio and check the three tools.
 
 Uses a throwaway keyring (null backend), so the real Credential Manager is never read.
-Usage: .venv/Scripts/python scripts/smoke_stdio.py
+Usage: .venv/Scripts/python scripts/smoke_stdio.py [COMMAND ARGS...]
+Without arguments it starts the venv's `web-vault.exe serve`; e.g. for the bundled build:
+  .venv/Scripts/python scripts/smoke_stdio.py build/app/python/python.exe -m web_vault serve
 """
 
 import asyncio
@@ -18,7 +20,8 @@ EXE = Path(__file__).resolve().parent.parent / ".venv" / "Scripts" / "web-vault.
 
 async def main() -> int:
     env = dict(os.environ, PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring")
-    params = StdioServerParameters(command=str(EXE), args=["serve"], env=env)
+    command, *args = sys.argv[1:] or [str(EXE), "serve"]
+    params = StdioServerParameters(command=command, args=args, env=env)
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             init = await session.initialize()
