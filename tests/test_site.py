@@ -84,3 +84,28 @@ def test_invalid_proxy_rejected_without_echo(proxy):
 @pytest.mark.parametrize("proxy", ["http://p:8080", "https://p", "socks5://p:1080"])
 def test_valid_proxy_accepted(proxy):
     Site(name="x", base_url="https://a.example", auth="bearer", secret="longenough", proxy=proxy)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"name": "X"}, "name"),
+        ({"auth": "magic"}, "auth"),
+        ({"base_url": "http://evil.example"}, "url_scheme"),
+        ({"base_url": "https://"}, "url_host"),
+        ({"base_url": "https://a.example:99999"}, "url_invalid"),
+        ({"base_url": "https://u:p@a.example"}, "url_credentials"),
+        ({"base_url": "https://a.example/?q"}, "url_query"),
+        ({"auth": "basic"}, "basic_user"),
+        ({"auth": "header"}, "header_name"),
+        ({"read_post_paths": ("x",)}, "read_post_paths"),
+        ({"proxy": "http://p:99999"}, "proxy_invalid"),
+        ({"proxy": "ftp://p"}, "proxy_scheme"),
+        ({"proxy": "http://u:p@p"}, "proxy_credentials"),
+    ],
+)
+def test_site_error_codes(kwargs, code):
+    args = {"name": "x", "base_url": "https://a.example", "auth": "bearer", "secret": "longenough"} | kwargs
+    with pytest.raises(SiteError) as e:
+        Site(**args)
+    assert e.value.code == code

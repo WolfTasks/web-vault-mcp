@@ -50,3 +50,8 @@ def cloud_site():
         username="me@example.com",
         secret="cloud-SECRET-abcdef",
     )
+
+
+@pytest.fixture(autouse=True)
+def _german_messages(monkeypatch):
+    monkeypatch.setenv("WEB_VAULT_LANG", "de")

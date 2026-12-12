@@ -14,7 +14,11 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 
 
 class SiteError(ValueError):
-    """Invalid site configuration."""
+    """Invalid site configuration; ``code`` names the rule for translated messages."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -33,19 +37,19 @@ class Site:
 
     def __post_init__(self) -> None:
         if not _NAME_RE.fullmatch(self.name) or self.name == INDEX_KEY:
-            raise SiteError("invalid site name: use a-z, 0-9 and '-', 1-64 characters")
+            raise SiteError("name", "invalid site name: use a-z, 0-9 and '-', 1-64 characters")
         object.__setattr__(self, "base_url", self._validate_url(self.base_url))
         if self.auth not in ("bearer", "basic", "header"):
-            raise SiteError(f"invalid auth type: {self.auth!r}")
+            raise SiteError("auth", f"invalid auth type: {self.auth!r}")
         if self.auth == "basic" and not self.username:
-            raise SiteError("auth 'basic' requires a username")
+            raise SiteError("basic_user", "auth 'basic' requires a username")
         if self.auth == "header" and not self.header_name:
-            raise SiteError("auth 'header' requires a header_name")
+            raise SiteError("header_name", "auth 'header' requires a header_name")
         if self.proxy is not None:
             self._validate_proxy(self.proxy)
         object.__setattr__(self, "read_post_paths", tuple(self.read_post_paths))
         if any(not p.startswith("/") for p in self.read_post_paths):
-            raise SiteError("read_post_paths must start with '/'")
+            raise SiteError("read_post_paths", "read_post_paths must start with '/'")
 
     @staticmethod
     def _validate_url(url: str) -> str:
@@ -54,19 +58,19 @@ class Site:
             host = parts.hostname
             parts.port  # noqa: B018 - raises ValueError on a bad port
         except ValueError as e:
-            raise SiteError("invalid base_url") from e
+            raise SiteError("url_invalid", "invalid base_url") from e
         if not host:
-            raise SiteError("base_url needs a host")
+            raise SiteError("url_host", "base_url needs a host")
         if parts.scheme == "https":
             pass
         elif parts.scheme == "http" and host in _LOCAL_HOSTS:
             pass
         else:
-            raise SiteError("base_url must use https (http only for localhost)")
+            raise SiteError("url_scheme", "base_url must use https (http only for localhost)")
         if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-            raise SiteError("base_url must not contain credentials")
+            raise SiteError("url_credentials", "base_url must not contain credentials")
         if parts.query or parts.fragment or "?" in url or "#" in url:
-            raise SiteError("base_url must not contain query or fragment")
+            raise SiteError("url_query", "base_url must not contain query or fragment")
         return url.rstrip("/")
 
     @staticmethod
@@ -77,11 +81,11 @@ class Site:
             host = parts.hostname
             parts.port  # noqa: B018 - raises ValueError on a bad port
         except ValueError as e:
-            raise SiteError("invalid proxy URL") from e
+            raise SiteError("proxy_invalid", "invalid proxy URL") from e
         if parts.scheme not in ("http", "https", "socks5") or not host:
-            raise SiteError("proxy must be an http, https or socks5 URL with a host")
+            raise SiteError("proxy_scheme", "proxy must be an http, https or socks5 URL with a host")
         if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-            raise SiteError("proxy must not contain credentials (user:pass@)")
+            raise SiteError("proxy_credentials", "proxy must not contain credentials (user:pass@)")
 
     def to_json(self) -> str:
         data = asdict(self)
