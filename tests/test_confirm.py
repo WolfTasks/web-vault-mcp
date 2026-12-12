@@ -103,6 +103,20 @@ def test_windows_dialog_no_is_false(monkeypatch):
     assert windows_dialog("x") is False
 
 
-def test_windows_dialog_non_windows_is_false(monkeypatch):
+def test_windows_dialog_non_windows_raises(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    assert windows_dialog("x") is False
+    with pytest.raises(RuntimeError):
+        windows_dialog("x")
+
+
+def test_windows_dialog_zero_result_raises(monkeypatch):
+    monkeypatch.setattr(confirm, "_message_box", lambda: FakeMessageBox(0))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(RuntimeError):
+        windows_dialog("x")
+
+
+async def test_undisplayable_dialog_maps_to_unavailable(monkeypatch):
+    monkeypatch.setattr(confirm, "_message_box", lambda: FakeMessageBox(0))
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert await confirm_write(REQ, elicit=None, dialog=windows_dialog) == "unavailable"

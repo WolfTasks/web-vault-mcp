@@ -50,9 +50,12 @@ def _message_box() -> Callable[..., int]:
 
 def windows_dialog(summary: str) -> bool:
     if sys.platform != "win32":
-        return False
+        raise RuntimeError("confirmation dialog is only available on Windows")
     flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SYSTEMMODAL
-    return _message_box()(None, summary, DIALOG_TITLE, flags) == IDYES
+    result = _message_box()(None, summary, DIALOG_TITLE, flags)
+    if result == 0:
+        raise RuntimeError("confirmation dialog could not be shown")
+    return result == IDYES
 
 
 async def confirm_write(

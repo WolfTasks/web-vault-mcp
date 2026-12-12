@@ -196,6 +196,8 @@ def create_server(
             write_audit(
                 site, prepared.method, logged_path, decision, None, path_override=audit_path
             )
+            if decision == "unavailable":
+                raise _fail("no confirmation was possible; the request was not sent")
             raise _fail(f"write {decision} by the user; the request was not sent")
         status: int | None = None
         try:
