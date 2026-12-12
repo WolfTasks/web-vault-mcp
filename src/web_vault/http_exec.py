@@ -157,7 +157,11 @@ async def _run(
         elif body is not None:
             kwargs["json"] = body
         response = await http.request(
-            method, url, headers={**extra_headers, **_auth_headers(site)}, **kwargs
+            method,
+            url,
+            headers={**extra_headers, **_auth_headers(site)},
+            follow_redirects=False,
+            **kwargs,
         )
         location = response.headers.get("location")
         if not (response.is_redirect and location):

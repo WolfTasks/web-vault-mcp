@@ -226,3 +226,21 @@ def test_to_dict():
         "truncated": False,
         "note": None,
     }
+
+
+async def test_client_with_follow_redirects_does_not_leak_credential(respx_mock):
+    site = Site(
+        name="gitlab",
+        base_url="https://gitlab.example.com",
+        auth="header",
+        header_name="PRIVATE-TOKEN",
+        secret="glpat-SECRET-999",
+    )
+    respx_mock.get("https://gitlab.example.com/x").respond(
+        302, headers={"Location": "https://evil.example/x"}
+    )
+    evil = respx_mock.get("https://evil.example/x").respond(200)
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        res = await execute(site, "GET", "/x", client=client)
+    assert not evil.called
+    assert res.status == 302
