@@ -1,4 +1,5 @@
 import base64
+import json
 import urllib.parse
 
 from web_vault.redact import REDACTED, redact, secret_variants
@@ -74,3 +75,33 @@ def test_unpadded_base64_basic_blob(cloud_site):
     for raw in (base64.b64encode(BLOB_SRC), base64.urlsafe_b64encode(BLOB_SRC)):
         tok = raw.decode().rstrip("=")
         assert tok not in redact(f"x {tok} y", secret_variants(cloud_site))
+
+
+def test_quote_safe_empty_form():
+    s = Site(name="g", base_url="https://g.example", auth="bearer", secret="p w/d&x")
+    form = urllib.parse.quote(s.secret, safe="")
+    assert form == "p%20w%2Fd%26x"
+    out = redact(f"Location: /x?t={form}", secret_variants(s))
+    assert form not in out and REDACTED in out
+
+
+def test_lowercase_percent_hex():
+    s = Site(name="g", base_url="https://g.example", auth="bearer", secret="p w/d&x")
+    form = "p%20w%2fd%26x"
+    out = redact(f"t={form}", secret_variants(s))
+    assert form not in out and REDACTED in out
+
+
+def test_json_escaped_forms():
+    secret = 'pa"ss\\w/örd'
+    s = Site(name="g", base_url="https://g.example", auth="bearer", secret=secret)
+    v = secret_variants(s)
+    docs = [
+        json.dumps({"t": secret}),
+        json.dumps({"t": secret}, ensure_ascii=False),
+        json.dumps({"t": secret}).replace("/", "\\/"),
+    ]
+    for doc in docs:
+        out = redact(doc, v)
+        assert REDACTED in out
+        assert "ss" not in out and "rd" not in out and "u00f6" not in out
