@@ -14,7 +14,7 @@ from web_vault.redact import redact, secret_variants
 from web_vault.site import Site
 from web_vault.urls import PathRejected, build_url, same_origin
 
-MAX_BODY_CHARS = 200_000
+MAX_BODY_CHARS = 80_000
 MAX_REDIRECTS = 5
 TIMEOUT_S = 30.0
 ALLOWED_REQUEST_HEADERS = {
@@ -166,6 +166,16 @@ async def _run(
         location = response.headers.get("location")
         if not (response.is_redirect and location):
             return _shape(site, response, variants, [])
+        if method != "GET":
+            # Never replay a write (or any non-GET) at a redirect target: Claude must
+            # issue a new request, and writes get confirmed again.
+            shown = redact(str(response.url.join(location)), variants)
+            return _shape(
+                site,
+                response,
+                variants,
+                [f"redirect to {shown} not followed (only GET requests follow redirects)"],
+            )
         target = _redirect_target(site, url, location)
         if target is None:
             shown = redact(str(response.url.join(location)), variants)
@@ -176,9 +186,6 @@ async def _run(
         if redirects >= MAX_REDIRECTS:
             return _shape(site, response, variants, ["too many redirects"])
         redirects += 1
-        if response.status_code == 303:
-            method, body = "GET", None
-            extra_headers = {k: v for k, v in extra_headers.items() if k != "content-type"}
         url = target
 
 
@@ -205,5 +212,9 @@ def _shape(
             )
     if response.status_code == 401:
         notes.append(f"authentication failed; {_hint(site)}")
+    if response.status_code == 403:
+        notes.append(
+            f"access denied: token invalid or missing rights; if the token is wrong, {_hint(site)}"
+        )
     note = redact(_join(notes) or "", variants) or None
     return WebResult(response.status_code, headers, text, truncated, note)

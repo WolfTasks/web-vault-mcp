@@ -109,12 +109,28 @@ async def test_redirect_chain_limited_to_max(jira_site, respx_mock):
     assert [r.called for r in routes] == [True] * 6 + [False]
 
 
-async def test_redirect_303_becomes_get_without_body(jira_site, respx_mock):
-    respx_mock.post("https://jira.example.com/a").respond(303, headers={"Location": "/b"})
-    b = respx_mock.get("https://jira.example.com/b").respond(200)
+@pytest.mark.parametrize(
+    ("method", "status"),
+    [("POST", 302), ("POST", 307), ("POST", 308), ("DELETE", 301), ("POST", 303)],
+)
+async def test_redirect_not_followed_for_non_get(jira_site, respx_mock, method, status):
+    first = respx_mock.route(method=method, url="https://jira.example.com/a").respond(
+        status, headers={"Location": "/browse/X-1"}
+    )
+    other = respx_mock.route(url="https://jira.example.com/browse/X-1").respond(200)
+    res = await execute(jira_site, method, "/a", body={"k": "v"})
+    assert first.call_count == 1 and not other.called
+    assert res.status == status
+    assert res.headers["location"] == "/browse/X-1"
+    assert "not followed" in res.note and "/browse/X-1" in res.note
+
+
+async def test_redirect_note_redacts_secret_for_non_get(jira_site, respx_mock):
+    respx_mock.post("https://jira.example.com/a").respond(
+        302, headers={"Location": "/x?t=pat-SECRET-123456"}
+    )
     res = await execute(jira_site, "POST", "/a", body={"k": "v"})
-    assert res.status == 200
-    assert b.calls[0].request.content == b""
+    assert "pat-SECRET-123456" not in res.note + str(res.headers)
 
 
 async def test_redirect_outside_base_path_not_followed(respx_mock):
@@ -164,9 +180,19 @@ async def test_401_hint(jira_site, respx_mock):
     assert "web-vault set-secret firmen-jira" in (await execute(jira_site, "GET", "/x")).note
 
 
+def test_response_cap_is_80k():
+    assert MAX_BODY_CHARS == 80_000
+
+
+async def test_403_hint(jira_site, respx_mock):
+    respx_mock.get("https://jira.example.com/x").respond(403)
+    note = (await execute(jira_site, "GET", "/x")).note
+    assert "rights" in note and "web-vault set-secret firmen-jira" in note
+
+
 async def test_truncation(jira_site, respx_mock):
     respx_mock.get("https://jira.example.com/x").respond(
-        200, text="a" * 250_000, headers={"Content-Type": "text/plain"}
+        200, text="a" * (MAX_BODY_CHARS + 50_000), headers={"Content-Type": "text/plain"}
     )
     res = await execute(jira_site, "GET", "/x")
     assert len(res.body) == MAX_BODY_CHARS and res.truncated
