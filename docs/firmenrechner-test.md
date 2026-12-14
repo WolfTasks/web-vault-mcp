@@ -1,5 +1,8 @@
 # Test auf dem Firmenrechner: Kommt der Container an Windows heran?
 
+> **Erledigt (2026-12-14).** Ergebnis: WSL läuft im Modus `nat`, Schritt 2 schlägt fehl. Weiter
+> geht es mit `firmenrechner-tunnel-test.md`.
+
 Diese Anleitung prüft, ob Claude Code im Incus-Container später einen web-vault-Server erreichen
 kann, der unter Windows läuft. Dafür wird **noch nichts von web-vault selbst** benutzt:
 
