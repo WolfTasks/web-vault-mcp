@@ -1,8 +1,8 @@
 # Zugriff aus einem Incus-Container: Stand der Überlegungen
 
-Status: **Brainstorming, nicht freigegeben.** Es wird noch nichts gebaut. Als Nächstes kommen die
-Ergebnisse vom Firmenrechner (siehe `docs/firmenrechner-test.md`). Danach folgen die Wahl des
-Ansatzes und ein Design-Dokument zur Freigabe.
+Status: **Brainstorming, nicht freigegeben.** Es wird noch nichts gebaut. Test 1
+(`docs/firmenrechner-test.md`) ist erledigt. Als Nächstes kommt Test 2
+(`docs/firmenrechner-tunnel-test.md`). Danach folgt ein Design-Dokument zur Freigabe.
 
 ## Ausgangslage
 
@@ -20,7 +20,21 @@ Ansatzes und ein Design-Dokument zur Freigabe.
   weiter funktionieren**. Das bleibt der Standard. Die HTTP-Anbindung ist ein zusätzlicher,
   optionaler Betriebsmodus.
 
-## Vorgeschlagene Architektur (noch nicht bestätigt)
+## Ergebnis Test 1 (2026-12-14)
+
+- WSL-Netzwerkmodus ist **`nat`**. Die WSL-Distribution erreicht Windows' `127.0.0.1` nicht
+  ("Connection refused"). Der Weg über `mirrored` ist damit nicht der Standard. Ob die Umstellung
+  erlaubt wäre, ist offen, und sie wiche vom Firmen-Setup ab.
+- Der Benutzer ist in `incus-admin` und darf Incus-Geräte ohne `sudo` anlegen.
+- Claude Code im Container: 2.1.346.
+- Das Firmen-Setup bindet IntelliJ-MCP (Windows) schon über einen **Reverse-SSH-Tunnel**
+  (Windows-OpenSSH → sshd in WSL, `ssh -N -R port:127.0.0.1:port`) und ein Incus-Proxy-Gerät an.
+  Dabei kommt `127.0.0.1` als Host an. Mit der WSL-Adapter-IP antwortet der Server mit 403.
+- Neuer Favorit deshalb: derselbe Tunnel-Weg für web-vault (siehe unten). Verworfen:
+  Bindung an die vEthernet-IP (öffnet den Server ins WSL-Netz, Firewall) und web-vault in WSL
+  (der Windows-Anmeldeinformationsspeicher fehlt dort).
+
+## Vorgeschlagene Architektur (Stand vor Test 1, Netzweg überholt)
 
 ```
 Container (Claude Code)              WSL-Distribution              Windows (eigener Benutzer)
@@ -49,6 +63,28 @@ http://127.0.0.1:8765/mcp  ──Incus-Proxy──▶  127.0.0.1:8765  ──WSL
    einfachen Testserver.
 4. Welche Claude-Code-Version läuft im Container? Wichtig für `--transport http` und `--header`.
 
+## Neuer Favorit: Reverse-SSH-Tunnel (Test 2 steht aus)
+
+```
+Container http://127.0.0.1:8765/mcp ──Incus-Proxy──▶ WSL 127.0.0.1:8765 ◀──ssh -R── Windows web-vault, nur 127.0.0.1
+```
+
+Folgerungen für das Design:
+
+- **Bearer-Schlüssel ist Pflicht.** Über Tunnel und Proxy erreicht jeder Prozess im Container den
+  Port, unter Windows jeder lokale Prozess.
+- **Host- und Origin-Prüfung** muss `127.0.0.1` und `localhost` akzeptieren. Durch den Tunnel
+  kommt `127.0.0.1` an.
+- **Fester, einstellbarer Port** (Standard z. B. 8765). Wechselnde Ports brechen Tunnel und
+  Proxy-Gerät.
+- **Health-Endpoint** (z. B. `/ok`, ohne Schlüssel, ohne Daten). Er hilft, `000` (Tunnel weg),
+  401 (Schlüssel falsch) und 403 (Host-Header) auseinanderzuhalten.
+- **Tunnel-Hilfe:** ein Doku-Snippet für das vorhandene Tunnel-Skript (zusätzliches `-R`) oder ein
+  eigenes Skript mit Reconnect-Schleife. Später eventuell eine Option "Tunnel beim Start von
+  web-vault öffnen".
+- **Proxy-Gerät:** `incus config device add <CT> web-vault proxy listen=tcp:127.0.0.1:<port>
+  connect=tcp:127.0.0.1:<port> bind=instance`. Gehört in die Doku, eventuell als Skript für WSL.
+
 ## Noch offen für das Design (nach den Ergebnissen)
 
 - Wie startet der HTTP-Server unter Windows: Autostart beim Anmelden oder Start von Hand aus dem
@@ -57,4 +93,11 @@ http://127.0.0.1:8765/mcp  ──Incus-Proxy──▶  127.0.0.1:8765  ──WSL
   landen?
 - Port fest oder einstellbar, und Verhalten bei belegtem Port.
 - Ob der Installer eine Option "Für Container/WSL bereitstellen" bekommt.
-- Ausweichwege, falls `mirrored` oder das Proxy-Gerät gesperrt ist. Beides ist umständlicher.
+- Ausweichweg `mirrored`, falls der Tunnel nicht geht (Richtlinie, VPN, Docker/Incus-Netz unklar).
+- Wer startet den Tunnel, wenn IntelliJ nicht läuft (heute ein IntelliJ-Startup-Task)?
+- Automatisierung: Windows erreicht WSL über `wsl.exe` direkt (ohne SSH). web-vault könnte so die
+  Einrichtung selbst erledigen: WSL-IP und -Benutzer ermitteln, den eigenen Public Key in
+  `~/.ssh/authorized_keys` eintragen, das Incus-Proxy-Gerät anlegen und
+  `claude mcp add --transport http ...` im Container ausführen (`wsl incus exec ...`). Der Tunnel
+  selbst wäre ein Hintergrundprozess von web-vault mit Reconnect. Nicht automatisierbar ist nur das
+  Einrichten von sshd in WSL, denn das braucht `sudo`.
