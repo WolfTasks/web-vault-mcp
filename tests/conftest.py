@@ -55,3 +55,9 @@ def cloud_site():
 @pytest.fixture(autouse=True)
 def _german_messages(monkeypatch):
     monkeypatch.setenv("WEB_VAULT_LANG", "de")
+
+
+@pytest.fixture(autouse=True)
+def _private_localappdata(tmp_path, monkeypatch):
+    """No test may read or write the real %LOCALAPPDATA% (container state, logs, keys)."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))

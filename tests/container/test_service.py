@@ -213,3 +213,186 @@ def test_state_write_failure_is_logged(appdir, fake_keyring, monkeypatch):
                              guard_factory=Guard, app_factory=lambda k, p: Starlette())
     assert rc == 0
     assert "disk full" in log_text(appdir)
+
+
+# --- C1: the guard gets the SSH identity file, never the bearer -----------------------
+
+def test_guard_receives_identity_file_not_bearer(appdir, fake_keyring):
+    bearer = get_or_create_key(fake_keyring)
+    path = make_cfg(appdir, free_port())
+    seen = []
+    service.run_service(config_path=path, backend=fake_keyring, wsl=object(),
+                        guard_factory=FakeGuard,
+                        app_factory=lambda k, p: seen.append(k) or Starlette())
+    assert FakeGuard.last.key == appdir / "ssh" / "id_ed25519"
+    assert isinstance(FakeGuard.last.key, Path)
+    assert seen == [bearer]
+
+
+def test_wiring_real_guard_bearer_never_in_argv_state_or_log(appdir, fake_keyring):
+    import io
+
+    from tests.container.fakes import FakeWsl
+    from web_vault.container.tunnel import TunnelGuard
+    from web_vault.container.wsl import Result
+
+    bearer = get_or_create_key(fake_keyring)
+    path = make_cfg(appdir, free_port())
+    wsl = FakeWsl(running=["Ubuntu"])
+    wsl.add(r"hostname -I", Result(0, "172.20.1.2 172.17.0.1\n", ""))
+    argvs, states, holder = [], [], {}
+
+    class Proc:
+        def __init__(self):
+            self.stderr = io.BytesIO(b"user@172.20.1.2: Permission denied (publickey).\n")
+
+        def poll(self):
+            return 255
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 255
+
+    def popen(cmd, **kw):
+        argvs.append(list(cmd))
+        return Proc()
+
+    def sleep(_d):
+        states.append(service.read_state(appdir / "container-state.json"))
+        holder["g"].stop()
+
+    def factory(*a, **kw):
+        g = TunnelGuard(*a, popen=popen, sleep=sleep, **kw)
+        holder["g"] = g
+        return g
+
+    rc = service.run_service(config_path=path, backend=fake_keyring, wsl=wsl,
+                             guard_factory=factory, app_factory=lambda k, p: Starlette())
+    assert rc == 0
+    assert argvs, "ssh was never started"
+    for argv in argvs:
+        assert all(bearer not in a for a in argv)
+        assert argv[argv.index("-i") + 1] == str(appdir / "ssh" / "id_ed25519")
+    assert states and states[0].tunnel == "key_rejected"
+    assert all(bearer not in st.detail for st in states)
+    assert bearer not in log_text(appdir)
+
+
+# --- I1: start failures leave a last-error record -------------------------------------
+
+def test_no_config_writes_last_error(appdir, fake_keyring):
+    service.run_service(config_path=appdir / "none.json", backend=fake_keyring)
+    assert service.read_last_error(appdir / "container-last-error.json") == "no_config"
+
+
+def test_no_key_writes_last_error(appdir, fake_keyring):
+    service.run_service(config_path=make_cfg(appdir, free_port()), backend=fake_keyring)
+    assert service.read_last_error(appdir / "container-last-error.json") == "no_key"
+
+
+def test_port_busy_writes_last_error(appdir, fake_keyring):
+    get_or_create_key(fake_keyring)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        service.run_service(config_path=make_cfg(appdir, s.getsockname()[1]), backend=fake_keyring)
+    assert service.read_last_error(appdir / "container-last-error.json") == "windows_port_busy"
+
+
+def test_successful_start_clears_last_error(appdir, fake_keyring):
+    get_or_create_key(fake_keyring)
+    service.write_last_error("no_key", appdir / "container-last-error.json")
+    rc = service.run_service(config_path=make_cfg(appdir, free_port()), backend=fake_keyring,
+                             wsl=object(), guard_factory=FakeGuard,
+                             app_factory=lambda k, p: Starlette())
+    assert rc == 0
+    assert service.read_last_error(appdir / "container-last-error.json") is None
+
+
+def test_guard_crash_writes_last_error(appdir, fake_keyring):
+    get_or_create_key(fake_keyring)
+    service.run_service(config_path=make_cfg(appdir, free_port()), backend=fake_keyring,
+                        wsl=object(), guard_factory=RaisingGuard,
+                        app_factory=lambda k, p: Starlette())
+    assert service.read_last_error(appdir / "container-last-error.json") == "failed"
+
+
+def test_http_bind_failure_logged_and_recorded(appdir, fake_keyring, monkeypatch):
+    """uvicorn fails to bind although the probe passed (race): reason reaches log + record."""
+    get_or_create_key(fake_keyring)
+    port = free_port()
+    path = make_cfg(appdir, port)
+    blocker = socket.socket()
+    real_probe = socket.socket
+
+    class Probe:
+        """The Windows-port probe succeeds; afterwards the port gets taken."""
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            blocker.bind(("127.0.0.1", port))
+            blocker.listen()
+            monkeypatch.setattr(service.socket, "socket", real_probe)
+
+        def bind(self, addr):
+            pass
+
+    monkeypatch.setattr(service.socket, "socket", Probe)
+    started = []
+
+    class Guard(FakeGuard):
+        def run(self):
+            started.append(1)
+
+    try:
+        rc = service.run_service(config_path=path, backend=fake_keyring, wsl=object(),
+                                 guard_factory=Guard, app_factory=lambda k, p: Starlette())
+    finally:
+        blocker.close()
+    assert rc == 3 and not started
+    assert service.read_last_error(appdir / "container-last-error.json") == "http_failed"
+    text = log_text(appdir)
+    assert "ERROR" in text and str(port) in text
+
+
+def test_last_error_roundtrip_and_garbage(tmp_path):
+    p = tmp_path / "e.json"
+    assert service.read_last_error(p) is None
+    service.write_last_error("no_key", p)
+    assert service.read_last_error(p) == "no_key"
+    p.write_text("{x", encoding="utf-8")
+    assert service.read_last_error(p) is None
+    service.clear_last_error(p)
+    assert not p.exists()
+
+
+# --- F1: a state file exists before the guard's first callback --------------------------
+
+def test_initial_connecting_state_before_guard_runs(appdir, fake_keyring):
+    get_or_create_key(fake_keyring)
+    path = make_cfg(appdir, free_port())
+    seen = []
+
+    class Guard(FakeGuard):
+        def run(self):
+            seen.append(service.read_state(appdir / "container-state.json"))
+
+    service.run_service(config_path=path, backend=fake_keyring, wsl=object(),
+                        guard_factory=Guard, app_factory=lambda k, p: Starlette())
+    assert seen[0] is not None and seen[0].tunnel == "connecting"
+
+
+def test_service_module_does_not_import_uvicorn():
+    import subprocess
+    import sys
+    code = ("import sys, web_vault.gui; "
+            "bad=[m for m in ('uvicorn','mcp.server','starlette') if m in sys.modules]; "
+            "print(bad); sys.exit(1 if bad else 0)")
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr

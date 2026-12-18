@@ -13,17 +13,25 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-import uvicorn
+from typing import Literal
 
 from .config import app_dir, get_key, load_config
-from .http_app import build_app
+from .sshkey import key_paths
 from .tunnel import TunnelGuard, TunnelState
 from .wsl import Wsl
 
+# uvicorn and the MCP server are imported only where the service really runs, so that
+# the GUI (which imports this module for status/stop) stays light.
+
 LOGGER = logging.getLogger("web_vault.container")
 STATE_FILE = "container-state.json"
+LAST_ERROR_FILE = "container-last-error.json"
 LOG_FILE = "container.log"
 STILL_ACTIVE = 259
+SERVER_START_TIMEOUT = 15.0
+
+# Why the service ended before (or instead of) running; i18n texts: container.state.<reason>.
+StartError = Literal["no_config", "no_key", "windows_port_busy", "http_failed", "failed"]
 
 
 @dataclass
@@ -56,6 +64,37 @@ def read_state(path: Path | None = None) -> ServiceState | None:
                             started=float(d.get("started", 0.0)))
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _error_path(path: Path | None) -> Path:
+    return path if path is not None else app_dir() / LAST_ERROR_FILE
+
+
+def write_last_error(reason: StartError, path: Path | None = None) -> None:
+    """Record why the service could not start or ended with an error (no secrets, only an id)."""
+    try:
+        target = _error_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps({"reason": reason, "time": time.time()}), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as exc:
+        LOGGER.error("could not write last-error file: %s", exc)
+
+
+def read_last_error(path: Path | None = None) -> str | None:
+    try:
+        reason = json.loads(_error_path(path).read_text(encoding="utf-8"))["reason"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return reason if isinstance(reason, str) and reason else None
+
+
+def clear_last_error(path: Path | None = None) -> None:
+    try:
+        _error_path(path).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _proc_started(pid: int) -> float | None:
@@ -109,20 +148,32 @@ def stop_service(path: Path | None = None, kill=_taskkill, *, started_of=_proc_s
     return running
 
 
+UVICORN_LOGGER = "uvicorn.error"
+
+
+def _log_filter(record: logging.LogRecord) -> bool:
+    # uvicorn.error carries bind failures (WARNING+); its INFO chatter stays out.
+    return record.name != UVICORN_LOGGER or record.levelno >= logging.WARNING
+
+
 def _setup_log(directory: Path) -> logging.Handler:
     directory.mkdir(parents=True, exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(
         directory / LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    handler.addFilter(_log_filter)
     LOGGER.addHandler(handler)
     LOGGER.setLevel(logging.INFO)
+    logging.getLogger(UVICORN_LOGGER).addHandler(handler)
     return handler
 
 
-def _default_app_factory(key: str, port: int):
+def _default_app_factory(bearer: str, port: int):
     from web_vault.server import create_server
 
-    return build_app(create_server(), key, port)
+    from .http_app import build_app
+
+    return build_app(create_server(), bearer, port)
 
 
 def run_service(*, config_path: Path | None = None, backend=None, wsl=None,
@@ -133,24 +184,32 @@ def run_service(*, config_path: Path | None = None, backend=None, wsl=None,
         return _run(base, config_path, backend, wsl, guard_factory, app_factory)
     finally:
         LOGGER.removeHandler(handler)
+        logging.getLogger(UVICORN_LOGGER).removeHandler(handler)
         handler.close()
 
 
+def _fail(base: Path, rc: int, reason: StartError) -> int:
+    write_last_error(reason, base / LAST_ERROR_FILE)
+    return rc
+
+
 def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
+    import uvicorn
+
     cfg = load_config(config_path)
     if cfg is None or not cfg.distro or not cfg.wsl_user:
         LOGGER.error("no usable container settings; run the setup first")
-        return 2
-    key = get_key(backend)
-    if not key:
+        return _fail(base, 2, "no_config")
+    bearer: str | None = get_key(backend)
+    if not bearer:
         LOGGER.error("no connection key stored; run the setup first")
-        return 2
+        return _fail(base, 2, "no_key")
     try:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", cfg.port))
     except OSError as exc:
         LOGGER.error("port %d is not free on Windows: %s", cfg.port, exc)
-        return 3
+        return _fail(base, 3, "windows_port_busy")
 
     state_file = base / STATE_FILE
     last: list[tuple[str, str]] = []
@@ -166,9 +225,11 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
         except Exception as exc:  # noqa: BLE001 - never let a state write kill the tunnel
             LOGGER.error("could not write state file: %s", exc)
 
-    guard = guard_factory(cfg, wsl if wsl is not None else Wsl(), key,
+    # The guard gets the SSH identity FILE; the bearer goes only to the HTTP app.
+    identity_file: Path = key_paths(base / "ssh")[0]
+    guard = guard_factory(cfg, wsl if wsl is not None else Wsl(), identity_file,
                           base / "ssh" / "known_hosts", on_state=on_state)
-    config = uvicorn.Config(app_factory(key, cfg.port), host="127.0.0.1", port=cfg.port,
+    config = uvicorn.Config(app_factory(bearer, cfg.port), host="127.0.0.1", port=cfg.port,
                             log_config=None)
     server = uvicorn.Server(config)
     server_failed = threading.Event()
@@ -184,7 +245,17 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
 
     thread = threading.Thread(target=serve, name="web-vault-http", daemon=True)
     thread.start()
+    deadline = time.monotonic() + SERVER_START_TIMEOUT
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if not server.started:
+        LOGGER.error("http server did not start on 127.0.0.1:%d", cfg.port)
+        server.should_exit = True
+        thread.join(timeout=10)
+        return _fail(base, 3, "http_failed")
+    clear_last_error(base / LAST_ERROR_FILE)
     LOGGER.info("service started on 127.0.0.1:%d (pid %d)", cfg.port, os.getpid())
+    on_state("connecting", "")  # state file exists before the first (maybe slow) wsl.exe call
     rc = 0
     try:
         guard.run()
@@ -198,5 +269,11 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
         thread.join(timeout=10)
         state_file.unlink(missing_ok=True)
         LOGGER.info("service stopped")
-    return 3 if server_failed.is_set() and rc == 0 else rc
+    if rc == 0 and server_failed.is_set():
+        rc = 3
+    if rc == 1:
+        write_last_error("failed", base / LAST_ERROR_FILE)
+    elif rc == 3:
+        write_last_error("http_failed", base / LAST_ERROR_FILE)
+    return rc
 

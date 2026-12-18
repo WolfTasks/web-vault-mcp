@@ -22,7 +22,7 @@ def test_ssh_command():
     opts = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-o"]
     for o in ("IdentitiesOnly=yes", "BatchMode=yes", "ExitOnForwardFailure=yes",
               "ServerAliveInterval=15", "ServerAliveCountMax=3",
-              "StrictHostKeyChecking=accept-new", f"UserKnownHostsFile={KH}",
+              "StrictHostKeyChecking=accept-new", 'UserKnownHostsFile="C:/k/known_hosts"',
               "HostKeyAlias=web-vault-wsl"):
         assert o in opts
 
@@ -33,6 +33,31 @@ def test_classify():
     assert classify("ssh: connect to host x port 22: Connection refused") == "refused"
     assert classify("Connection timed out") == "refused"
     assert classify("@@ REMOTE HOST IDENTIFICATION HAS CHANGED! @@") == "host_key_changed"
+
+
+def test_classify_key_permissions():
+    text = ("@@@ WARNING: UNPROTECTED PRIVATE KEY FILE! @@@\n"
+            "Permissions for 'C:/k/id_ed25519' are too open.\nbad permissions: ignore key\n"
+            "user@h: Permission denied (publickey).")
+    assert classify(text) == "key_permissions"
+    assert classify("Load key \"x\": bad permissions") == "key_permissions"
+
+
+def test_known_hosts_path_with_space_is_one_quoted_value():
+    kh = Path("C:/Users/Max Muster/AppData/Local/web-vault-mcp/ssh/known_hosts")
+    cmd = ssh_command(CFG, "172.20.1.2", Path("C:/Users/Max Muster/id_ed25519"), kh)
+    opt = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-o" and cmd[i + 1].startswith("UserKnown")]
+    assert opt == ['UserKnownHostsFile="C:/Users/Max Muster/AppData/Local/web-vault-mcp/ssh/known_hosts"']
+    import shlex
+    # as OpenSSH splits the option value: the quoted path stays one word
+    assert shlex.split(opt[0].split("=", 1)[1]) == [kh.as_posix()]
+    assert cmd[cmd.index("-i") + 1] == str(Path("C:/Users/Max Muster/id_ed25519"))
+
+
+def test_guard_rejects_str_identity():
+    import pytest
+    with pytest.raises(TypeError):
+        TunnelGuard(CFG, FakeWsl(), "not-a-path-but-a-secret", KH, on_state=lambda s, d: None)
 
 
 def test_backoff():
