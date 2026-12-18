@@ -115,17 +115,21 @@ class TunnelGuard:
         chunks: list[str] = []
         reader = threading.Thread(target=_drain, args=(proc.stderr, chunks), daemon=True)
         reader.start()
-        start = self._clock()
         connected_at = None
-        while proc.poll() is None and not self._stop.is_set():
-            if connected_at is None and self._clock() - start >= CONNECT_GRACE:
-                connected_at = self._clock()
-                self._on_state("connected", "")
-            self._sleep(POLL_INTERVAL)
-        if proc.poll() is None:
-            _terminate(proc)
-        with self._lock:
-            self._proc = None
+        try:
+            start = self._clock()
+            while proc.poll() is None and not self._stop.is_set():
+                if connected_at is None and self._clock() - start >= CONNECT_GRACE:
+                    connected_at = self._clock()
+                    self._on_state("connected", "")
+                self._sleep(POLL_INTERVAL)
+        finally:
+            try:
+                if proc.poll() is None:
+                    _terminate(proc)
+            finally:
+                with self._lock:
+                    self._proc = None
         reader.join(timeout=2)
         if self._stop.is_set():
             return 0

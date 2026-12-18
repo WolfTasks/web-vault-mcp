@@ -165,3 +165,25 @@ def test_detail_truncated():
     g, states, *_ = make(wsl, procs, max_sleeps=1)
     g.run()
     assert max(len(d) for _, d in states) == 2000
+
+
+def test_exception_in_on_state_still_terminates_ssh():
+    import pytest
+
+    wsl = FakeWsl(running=["Ubuntu"])
+    wsl.add("hostname -I", Result(0, "172.20.1.2\n", ""))
+    proc = FakeProc(None)
+    g, states, *_ = make(wsl, [proc], max_sleeps=10)
+    calls = []
+
+    def boom(state, detail):
+        calls.append(state)
+        if state == "connected":
+            raise RuntimeError("ui gone")
+
+    g._on_state = boom
+    with pytest.raises(RuntimeError):
+        g.run()
+    assert proc.terminated
+    assert g._proc is None
+    assert calls[-1] == "stopped"
