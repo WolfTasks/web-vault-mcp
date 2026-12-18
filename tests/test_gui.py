@@ -293,3 +293,36 @@ def test_dialog_remove_asks_and_shows_results(root, monkeypatch):
     settle(root, dialog)
     assert answers == [1]
     assert i18n.t("container.stepname.stop_service") in dialog.results_text()
+
+
+def test_dialog_destroyed_with_pending_poll_raises_nothing(root):
+    errors = []
+    root.report_callback_exception = lambda *a: errors.append(a)
+    dialog = make_dialog(root, OK_CHECKS)
+    dialog.destroy()  # window-manager style close, poll still scheduled
+    for _ in range(20):
+        root.update()
+        time.sleep(0.01)
+    assert errors == []
+
+
+def test_dialog_close_refused_while_steps_run(root):
+    import threading
+    gate = threading.Event()
+    dialog = make_dialog(root, OK_CHECKS, setup=lambda _w, cfg: gate.wait(5) and [])
+    settle(root, dialog)
+    dialog.setup()
+    dialog.cancel()
+    assert dialog.winfo_exists()
+    assert dialog.error_var.get() == i18n.t("container.close_blocked")
+    gate.set()
+    settle(root, dialog)
+    dialog.cancel()
+    assert not dialog.winfo_exists()
+
+
+def test_dialog_close_works_when_idle(root):
+    dialog = make_dialog(root, OK_CHECKS)
+    settle(root, dialog)
+    dialog.cancel()
+    assert not dialog.winfo_exists()
