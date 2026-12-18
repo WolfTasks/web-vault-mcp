@@ -11,7 +11,7 @@ from typing import Literal
 from .config import ContainerConfig
 
 TunnelState = Literal["connecting", "connected", "wsl_stopped", "refused", "port_in_use",
-                      "key_rejected", "host_key_changed", "stopped"]
+                      "key_rejected", "key_permissions", "host_key_changed", "stopped"]
 
 HOST_KEY_ALIAS = "web-vault-wsl"
 DETAIL_MAX = 2000
@@ -20,13 +20,17 @@ POLL_INTERVAL = 0.5
 WSL_WAIT = 5.0
 
 
-def ssh_command(cfg: ContainerConfig, ip: str, key: Path, known_hosts: Path) -> list[str]:
+def ssh_command(cfg: ContainerConfig, ip: str, identity_file: Path,
+                known_hosts: Path) -> list[str]:
     fwd = f"127.0.0.1:{cfg.port}:127.0.0.1:{cfg.port}"
+    # OpenSSH splits -o values on whitespace: quote the path (profile paths may contain
+    # spaces) and use forward slashes so no backslash is read as an escape.
     opts = ["IdentitiesOnly=yes", "BatchMode=yes", "ExitOnForwardFailure=yes",
             "ServerAliveInterval=15", "ServerAliveCountMax=3",
-            "StrictHostKeyChecking=accept-new", f"UserKnownHostsFile={known_hosts}",
+            "StrictHostKeyChecking=accept-new",
+            f'UserKnownHostsFile="{Path(known_hosts).as_posix()}"',
             f"HostKeyAlias={HOST_KEY_ALIAS}"]
-    cmd = ["ssh.exe", "-N", "-T", "-R", fwd, "-i", str(key)]
+    cmd = ["ssh.exe", "-N", "-T", "-R", fwd, "-i", str(identity_file)]
     for o in opts:
         cmd += ["-o", o]
     return cmd + [f"{cfg.wsl_user}@{ip}"]
@@ -38,6 +42,8 @@ def classify(stderr: str) -> TunnelState:
         return "host_key_changed"
     if "remote port forwarding failed" in s:
         return "port_in_use"
+    if "unprotected private key file" in s or "bad permissions" in s:
+        return "key_permissions"
     if "permission denied" in s:
         return "key_rejected"
     return "refused"
@@ -57,11 +63,15 @@ class Backoff:
 
 
 class TunnelGuard:
-    def __init__(self, cfg: ContainerConfig, wsl, key: Path, known_hosts: Path, *,
+    def __init__(self, cfg: ContainerConfig, wsl, identity_file: Path, known_hosts: Path, *,
                  popen=subprocess.Popen, sleep: Callable[[float], None] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  on_state: Callable[[TunnelState, str], None]):
-        self._cfg, self._wsl, self._key, self._kh = cfg, wsl, key, known_hosts
+        # A str here would be a secret mixed up with a path (the bearer key once was):
+        # refuse it before it can reach the ssh.exe command line.
+        if not isinstance(identity_file, Path) or not isinstance(known_hosts, Path):
+            raise TypeError("identity_file and known_hosts must be Path objects")
+        self._cfg, self._wsl, self._key, self._kh = cfg, wsl, identity_file, known_hosts
         self._popen, self._clock, self._on_state = popen, clock, on_state
         self._stop = threading.Event()
         self._sleep = sleep if sleep is not None else self._stop.wait
