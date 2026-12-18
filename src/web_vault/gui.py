@@ -272,6 +272,7 @@ class ContainerDialog(_Dialog):
         self._queue: queue.Queue = queue.Queue()
         self.busy = False
         self._closed = False
+        self._steps_running = False
         self.checks: list[setup.Check] = []
         self.hint_entries: list[ttk.Entry] = []
         saved = load_fn()
@@ -316,8 +317,14 @@ class ContainerDialog(_Dialog):
         self.remove_button.pack(side="left")
 
     def cancel(self) -> None:
-        self._closed = True
+        if self._steps_running:
+            self.error_var.set(t("container.close_blocked"))
+            return
         self.destroy()
+
+    def destroy(self) -> None:
+        self._closed = True
+        super().destroy()
 
     def _on_pick(self, clear: tuple[str, ...]) -> None:
         for name in clear:
@@ -357,7 +364,7 @@ class ContainerDialog(_Dialog):
         self.after(50, self._poll)
 
     def _poll(self) -> None:
-        if self._closed:
+        if self._closed or not self.winfo_exists():
             return
         try:
             kind, payload = self._queue.get_nowait()
@@ -368,10 +375,12 @@ class ContainerDialog(_Dialog):
             self._apply_checks(*payload)
             self._set_busy(False)
         elif kind == "steps":
+            self._steps_running = False
             self._show_results(payload)
             self.busy = False
             self.recheck(keep_results=True)
         else:
+            self._steps_running = False
             self._set_busy(False, t("gui.unexpected_error", error=str(payload)))
 
     def recheck(self, keep_results: bool = False) -> None:
@@ -458,6 +467,7 @@ class ContainerDialog(_Dialog):
             return
         cfg = self._config(port)
         self._set_busy(True, t("container.working"))
+        self._steps_running = True
         self._start("steps", lambda: fn(self.wsl, cfg))
 
     def setup(self) -> None:
