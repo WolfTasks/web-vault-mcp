@@ -1,6 +1,6 @@
 # web-vault-mcp – Container-Modus – Design
 
-Status: **Entwurf, wartet auf Freigabe.** Grundlage: `2026-12-12-container-zugriff-notizen.md`,
+Status: **Freigegeben am 18.12.2026.** Grundlage: `2026-12-12-container-zugriff-notizen.md`,
 Test 1 (`firmenrechner-test.md`) und Test 2 (`firmenrechner-tunnel-test-ergebnis.md`).
 
 ## Zweck und Warum
