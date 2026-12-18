@@ -43,6 +43,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="Seiten auflisten (ohne Token)")
     sub.add_parser("serve", help="MCP-Server über stdio starten")
     sub.add_parser("gui", help="Verwaltungsfenster öffnen")
+    container = sub.add_parser("container", help="Container-Dienst: run (Standard), stop, status")
+    container.add_argument("action", nargs="?", choices=["run", "stop", "status"], default="run")
     purge = sub.add_parser("purge", help="Alle Seiten und Token löschen")
     purge.add_argument("--yes", action="store_true", help="ohne Rückfrage")
     return parser
@@ -142,6 +144,31 @@ def _cmd_serve() -> int:
     return 0
 
 
+def _cmd_container(action: str) -> int:
+    from web_vault.container import service
+
+    if action == "status":
+        state = service.status()
+        if state is None:
+            print(t("cli.container.not_running"))
+            return 1
+        print(t("cli.container.status", pid=state.pid, tunnel=state.tunnel, port=state.port))
+        if state.detail:
+            print(t("cli.container.detail", detail=state.detail))
+        return 0
+    if action == "stop":
+        if service.stop_service():
+            print(t("cli.container.stopped"))
+            return 0
+        print(t("cli.container.not_running"))
+        return 1
+    code = service.run_service()
+    messages = {1: "cli.container.failed", 2: "cli.container.no_config", 3: "cli.container.port_busy"}
+    if code in messages:
+        print(t(messages[code]), file=sys.stderr)
+    return code
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -154,6 +181,8 @@ def main(
         return _cmd_serve()
     if args.command == "gui":
         return _cmd_gui()
+    if args.command == "container":
+        return _cmd_container(args.action)
     store = store if store is not None else SiteStore()
     try:
         match args.command:
