@@ -151,6 +151,11 @@ def _cmd_container(action: str) -> int:
         state = service.status()
         if state is None:
             print(t("cli.container.not_running"))
+            reason = service.read_last_error()
+            if reason:
+                from web_vault.container.setup import state_text
+
+                print(t("cli.container.last_error", reason=state_text(reason)))
             return 1
         print(t("cli.container.status", pid=state.pid, tunnel=state.tunnel, port=state.port))
         if state.detail:
