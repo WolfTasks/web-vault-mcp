@@ -1,3 +1,4 @@
+import time
 import tkinter as tk
 
 import pytest
@@ -162,3 +163,133 @@ def test_test_button_stays_disabled_while_running(root, store, monkeypatch):
     window._update_buttons()
     assert str(window.test_button.cget("state")) == "disabled"
     release.set()
+
+
+# --- container mode -------------------------------------------------------
+
+from typing import get_args  # noqa: E402
+
+from web_vault import i18n  # noqa: E402
+from web_vault.container.config import ContainerConfig  # noqa: E402
+from web_vault.container.service import ServiceState  # noqa: E402
+from web_vault.container.setup import Check, StepResult  # noqa: E402
+from web_vault.container.tunnel import TunnelState  # noqa: E402
+from web_vault.container.wsl import Result  # noqa: E402
+
+from tests.container.fakes import FakeWsl  # noqa: E402
+
+OK_CHECKS = [
+    Check(i, True)
+    for i in ("ssh_exe", "distro_running", "sshd", "incus", "container", "claude", "port_windows", "port_wsl")
+]
+SSHD_CMD = "sudo apt install openssh-server && sudo systemctl enable --now ssh"
+
+
+def failing_sshd():
+    return [Check("sshd", False, "container.hint.sshd", SSHD_CMD) if c.id == "sshd" else c for c in OK_CHECKS]
+
+
+def make_dialog(root, checks, setup=None, remover=None, **kw):
+    wsl = FakeWsl(running=["Ubuntu"], distros=["Ubuntu"])
+    dialog = gui.ContainerDialog(
+        root,
+        wsl,
+        checks_fn=lambda _w, cfg: checks,
+        setup_fn=setup or (lambda _w, cfg: []),
+        remove_fn=remover or (lambda _w, cfg: []),
+        containers_fn=lambda _w, distro: ["dev-ct"],
+        user_fn=lambda _w, distro, ct: "user1000",
+        load_fn=lambda: ContainerConfig("Ubuntu", "dev-ct", "user1000", "me", 8765),
+        **kw,
+    )
+    return dialog
+
+
+def settle(root, dialog):
+    for _ in range(300):
+        root.update()
+        if not dialog.busy:
+            return
+        time.sleep(0.01)
+    raise AssertionError("dialog stayed busy")
+
+
+def test_main_window_container_button_and_status(root, store):
+    window = gui.MainWindow(root, store, status_fn=lambda: None)
+    assert window.container_status.cget("text") == i18n.t("container.status.off")
+    assert window.container_button.cget("text") == i18n.t("gui.container")
+    state = ServiceState(pid=1, tunnel="connected", detail="", port=8765, updated=0.0)
+    window.status_fn = lambda: state
+    window.update_container_status()
+    assert i18n.t("container.state.connected") in window.container_status.cget("text")
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+def test_status_texts_for_states(monkeypatch, lang):
+    monkeypatch.setenv("WEB_VAULT_LANG", lang)
+    for state in get_args(TunnelState):
+        assert i18n.t(f"container.state.{state}")
+
+
+@pytest.mark.parametrize("lang", ["de", "en"])
+def test_hint_and_step_texts_exist(monkeypatch, lang):
+    monkeypatch.setenv("WEB_VAULT_LANG", lang)
+    for cid in [c.id for c in OK_CHECKS]:
+        assert i18n.t(f"container.hint.{cid}")
+        assert i18n.t(f"container.check.{cid}")
+    for step in ("key", "authorized_keys", "connection_key", "proxy_device", "mcp_add", "save_config",
+                 "autostart", "start", "probe", "config", "wsl_user", "stop_service", "mcp_remove",
+                 "ssh_files"):
+        assert i18n.t(f"container.stepname.{step}")
+
+
+def test_dialog_shows_hint_for_failed_check(root):
+    dialog = make_dialog(root, failing_sshd())
+    settle(root, dialog)
+    assert str(dialog.setup_button.cget("state")) == "disabled"
+    assert [e.get() for e in dialog.hint_entries] == [SSHD_CMD]
+    assert str(dialog.hint_entries[0].cget("state")) == "readonly"
+    assert i18n.t("container.hint.sshd") in dialog.hint_texts()
+
+
+def test_dialog_setup_enabled_when_all_ok(root):
+    dialog = make_dialog(root, OK_CHECKS)
+    settle(root, dialog)
+    assert str(dialog.setup_button.cget("state")) == "normal"
+    assert dialog.vars["container"].get() == "dev-ct"
+    assert dialog.vars["user"].get() == "user1000"
+
+
+def test_dialog_invalid_port_blocks_checks(root):
+    calls = []
+    dialog = make_dialog(root, OK_CHECKS)
+    settle(root, dialog)
+    dialog._checks_fn = lambda *_a: calls.append(1) or OK_CHECKS
+    dialog.vars["port"].set("80")
+    dialog.recheck()
+    assert calls == []
+    assert dialog.error_var.get() == i18n.t("container.port_invalid")
+    assert str(dialog.setup_button.cget("state")) == "disabled"
+
+
+def test_dialog_setup_shows_step_results(root):
+    steps = [StepResult("key", True), StepResult("authorized_keys", False, "container.step.failed", "boom")]
+    dialog = make_dialog(root, OK_CHECKS, setup=lambda _w, cfg: steps)
+    settle(root, dialog)
+    dialog.setup()
+    settle(root, dialog)
+    text = dialog.results_text()
+    assert "✓" in text and "✗" in text
+    assert i18n.t("container.stepname.authorized_keys") in text
+    assert i18n.t("container.step.failed", detail="boom") in text
+
+
+def test_dialog_remove_asks_and_shows_results(root, monkeypatch):
+    answers = []
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: answers.append(1) or True)
+    dialog = make_dialog(root, OK_CHECKS, remover=lambda _w, cfg: [StepResult("stop_service", True)])
+    settle(root, dialog)
+    dialog.remove()
+    settle(root, dialog)
+    assert answers == [1]
+    assert i18n.t("container.stepname.stop_service") in dialog.results_text()
