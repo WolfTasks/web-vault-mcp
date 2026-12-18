@@ -8,6 +8,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from web_vault import forms
+from web_vault.container import service, setup
+from web_vault.container.config import ContainerConfig, load_config
+from web_vault.container.wsl import Wsl
 from web_vault.forms import FormError, SiteForm
 from web_vault.i18n import t
 from web_vault.site import Site
@@ -239,11 +242,241 @@ class SecretDialog(_Dialog):
         self.destroy()
         return True
 
+STATUS_REFRESH_MS = 5000
+_PORT_RANGE = (1024, 65535)
+
+
+class ContainerDialog(_Dialog):
+    """Container-mode assistant: checks, setup and removal. Slow work runs in a thread."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        wsl,
+        store_backend=None,
+        *,
+        checks_fn=setup.run_checks,
+        setup_fn=None,
+        remove_fn=None,
+        containers_fn=setup.list_containers,
+        user_fn=setup.default_user,
+        load_fn=load_config,
+    ):
+        super().__init__(parent, t("container.title"))
+        self.wsl = wsl
+        self._checks_fn = checks_fn
+        self._setup_fn = setup_fn or (lambda w, cfg: setup.set_up(w, cfg, backend=store_backend))
+        self._remove_fn = remove_fn or (lambda w, cfg: setup.remove(w, cfg, backend=store_backend))
+        self._containers_fn = containers_fn
+        self._user_fn = user_fn
+        self._queue: queue.Queue = queue.Queue()
+        self.busy = False
+        self._closed = False
+        self.checks: list[setup.Check] = []
+        self.hint_entries: list[ttk.Entry] = []
+        saved = load_fn()
+        self.vars = {
+            "distro": tk.StringVar(master=self, value=saved.distro if saved else ""),
+            "container": tk.StringVar(master=self, value=saved.container if saved else ""),
+            "user": tk.StringVar(master=self, value=saved.container_user if saved else ""),
+            "port": tk.StringVar(master=self, value=str(saved.port if saved else 8765)),
+        }
+        self._build()
+        self.recheck()
+
+    def _build(self) -> None:
+        b = self.body
+        self.distro_box = ttk.Combobox(b, textvariable=self.vars["distro"], width=18)
+        self.container_box = ttk.Combobox(b, textvariable=self.vars["container"], width=18)
+        self.user_box = ttk.Entry(b, textvariable=self.vars["user"], width=20)
+        self.port_entry = ttk.Entry(b, textvariable=self.vars["port"], width=8)
+        for row, (key, widget) in enumerate(
+            (("distro", self.distro_box), ("container", self.container_box), ("user", self.user_box), ("port", self.port_entry))
+        ):
+            ttk.Label(b, text=t(f"container.{key}")).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=2)
+            widget.grid(row=row, column=1, sticky="w", pady=2)
+        self.distro_box.bind("<<ComboboxSelected>>", lambda _e: self._on_pick(clear=("container", "user")))
+        self.container_box.bind("<<ComboboxSelected>>", lambda _e: self._on_pick(clear=("user",)))
+        self.check_frame = ttk.Frame(b)
+        self.check_frame.grid(row=4, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        self.results_frame = ttk.Frame(b)
+        self.results_frame.grid(row=5, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        ttk.Label(b, textvariable=self.error_var, foreground="#b00020", wraplength=460).grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+        bar = ttk.Frame(b)
+        bar.grid(row=7, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        self.close_button = ttk.Button(bar, text=t("container.close"), command=self.cancel)
+        self.close_button.pack(side="right")
+        self.setup_button = ttk.Button(bar, text=t("container.setup"), command=self.setup)
+        self.setup_button.pack(side="right", padx=(0, 6))
+        self.recheck_button = ttk.Button(bar, text=t("container.recheck"), command=self.recheck)
+        self.recheck_button.pack(side="right", padx=(0, 6))
+        self.remove_button = ttk.Button(bar, text=t("container.remove"), command=self.remove)
+        self.remove_button.pack(side="left")
+
+    def cancel(self) -> None:
+        self._closed = True
+        self.destroy()
+
+    def _on_pick(self, clear: tuple[str, ...]) -> None:
+        for name in clear:
+            self.vars[name].set("")
+        self.recheck()
+
+    def _port(self) -> int | None:
+        text = self.vars["port"].get().strip()
+        if text.isascii() and text.isdigit() and _PORT_RANGE[0] <= int(text) <= _PORT_RANGE[1]:
+            return int(text)
+        return None
+
+    def _config(self, port: int) -> ContainerConfig:
+        v = self.vars
+        return ContainerConfig(v["distro"].get().strip(), v["container"].get().strip(), v["user"].get().strip(), "", port)
+
+    def _set_busy(self, busy: bool, message: str = "") -> None:
+        self.busy = busy
+        self.error_var.set(message)
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        idle = not self.busy
+        all_ok = bool(self.checks) and all(c.ok for c in self.checks)
+        self.setup_button.configure(state="normal" if idle and all_ok else "disabled")
+        self.recheck_button.configure(state="normal" if idle else "disabled")
+        self.remove_button.configure(state="normal" if idle else "disabled")
+
+    def _start(self, kind: str, job) -> None:
+        def work() -> None:
+            try:
+                self._queue.put((kind, job()))
+            except Exception as e:  # never let the worker die silently; the text is not shown
+                self._queue.put(("error", type(e).__name__))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(50, self._poll)
+
+    def _poll(self) -> None:
+        if self._closed:
+            return
+        try:
+            kind, payload = self._queue.get_nowait()
+        except queue.Empty:
+            self.after(50, self._poll)
+            return
+        if kind == "checks":
+            self._apply_checks(*payload)
+            self._set_busy(False)
+        elif kind == "steps":
+            self._show_results(payload)
+            self.busy = False
+            self.recheck(keep_results=True)
+        else:
+            self._set_busy(False, t("gui.unexpected_error", error=str(payload)))
+
+    def recheck(self, keep_results: bool = False) -> None:
+        if self.busy:
+            return
+        port = self._port()
+        if port is None:
+            self.checks = []
+            self._render_checks()
+            self._set_busy(False, t("container.port_invalid"))
+            return
+        if not keep_results:
+            self._show_results([])
+        self.checks = []
+        self._render_checks()
+        self._set_busy(True, t("container.checking"))
+        distro, container, user = (self.vars[k].get().strip() for k in ("distro", "container", "user"))
+
+        def job():
+            distros = self.wsl.distros()
+            running = self.wsl.running()
+            chosen = distro or next((d for d in running if d in distros), distros[0] if distros else "")
+            containers = self._containers_fn(self.wsl, chosen) if chosen in running else []
+            ct = container or (containers[0] if containers else "")
+            usr = user or (self._user_fn(self.wsl, chosen, ct) if ct else "")
+            checks = self._checks_fn(self.wsl, ContainerConfig(chosen, ct, usr, "", port))
+            return distros, containers, chosen, ct, usr, checks
+
+        self._start("checks", job)
+
+    def _apply_checks(self, distros, containers, distro, container, user, checks) -> None:
+        self.distro_box.configure(values=distros)
+        self.container_box.configure(values=containers)
+        self.vars["distro"].set(distro)
+        self.vars["container"].set(container)
+        self.vars["user"].set(user)
+        self.checks = checks
+        self._render_checks()
+
+    def _render_checks(self) -> None:
+        for child in self.check_frame.winfo_children():
+            child.destroy()
+        self.hint_entries = []
+        self._hint_labels: list[str] = []
+        for check in self.checks:
+            mark = "✓" if check.ok else "✗"
+            ttk.Label(self.check_frame, text=f"{mark} {t(f'container.check.{check.id}')}").pack(anchor="w")
+            if check.ok:
+                continue
+            hint = t(check.hint_key) if check.hint_key else ""
+            self._hint_labels.append(hint)
+            ttk.Label(self.check_frame, text=hint, wraplength=440, foreground="#555").pack(anchor="w", padx=(20, 0))
+            if check.hint_command:
+                ttk.Label(self.check_frame, text=t("container.run_in_wsl"), foreground="#555").pack(
+                    anchor="w", padx=(20, 0)
+                )
+                entry = ttk.Entry(self.check_frame, width=64)
+                entry.insert(0, check.hint_command)
+                entry.configure(state="readonly")
+                entry.pack(anchor="w", padx=(20, 0))
+                self.hint_entries.append(entry)
+
+    def hint_texts(self) -> list[str]:
+        return list(self._hint_labels)
+
+    def _show_results(self, steps: list) -> None:
+        for child in self.results_frame.winfo_children():
+            child.destroy()
+        self._result_lines: list[str] = []
+        for step in steps:
+            line = f"{'✓' if step.ok else '✗'} {t(f'container.stepname.{step.step}')}: {t(step.message_key, detail=step.detail)}"
+            self._result_lines.append(line)
+            ttk.Label(self.results_frame, text=line, wraplength=460).pack(anchor="w")
+
+    def results_text(self) -> str:
+        return "\n".join(getattr(self, "_result_lines", []))
+
+    def _run_steps(self, fn) -> None:
+        if self.busy:
+            return
+        port = self._port()
+        if port is None:
+            self.error_var.set(t("container.port_invalid"))
+            return
+        cfg = self._config(port)
+        self._set_busy(True, t("container.working"))
+        self._start("steps", lambda: fn(self.wsl, cfg))
+
+    def setup(self) -> None:
+        if self.checks and all(c.ok for c in self.checks):
+            self._run_steps(self._setup_fn)
+
+    def remove(self) -> None:
+        if not self.busy and messagebox.askyesno(
+            t("container.remove"), t("container.remove_confirm"), default="no", parent=self
+        ):
+            self._run_steps(self._remove_fn)
+
 
 class MainWindow:
-    def __init__(self, root: tk.Tk, store: SiteStore):
+    def __init__(self, root: tk.Tk, store: SiteStore, *, status_fn=service.status, wsl_factory=Wsl):
         self.root = root
         self.store = store
+        self.status_fn = status_fn
+        self.wsl_factory = wsl_factory
         self._results: queue.Queue[tuple[bool, str]] = queue.Queue()
         self._testing = False
         root.report_callback_exception = self._report_error
@@ -271,7 +504,12 @@ class MainWindow:
             button.pack(side="left", padx=(6, 0))
             self.selection_buttons.append(button)
         self.test_button = self.selection_buttons[2]
+        self.container_button = ttk.Button(bar, text=t("gui.container"), command=self.container)
+        self.container_button.pack(side="right")
+        self.container_status = ttk.Label(frame, foreground="#555")
+        self.container_status.pack(fill="x", pady=(6, 0))
         self.refresh()
+        self._tick_status()
 
     def _report_error(self, exc_type, _exc, _tb) -> None:
         # pythonw has no stderr; the message itself is not shown because it could contain a token.
@@ -331,6 +569,21 @@ class MainWindow:
         ):
             self.store.remove(name)
             self.refresh()
+
+    def update_container_status(self) -> None:
+        state = self.status_fn()
+        if state is None:
+            text = t("container.status.off")
+        else:
+            text = t("container.status.on", state=t(f"container.state.{state.tunnel}"))
+        self.container_status.configure(text=text)
+
+    def _tick_status(self) -> None:
+        self.update_container_status()
+        self.root.after(STATUS_REFRESH_MS, self._tick_status)
+
+    def container(self) -> None:
+        self._run_dialog(ContainerDialog(self.root, self.wsl_factory()))
 
     def test(self) -> None:
         name = self.selected()
