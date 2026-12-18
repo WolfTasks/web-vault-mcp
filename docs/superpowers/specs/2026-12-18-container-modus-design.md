@@ -102,10 +102,10 @@ Tunnel-Wächter. Läuft er nicht, ist der Container-Modus aus.
   Audit-Log. Transport: streamable HTTP unter `/mcp`, gebunden an `127.0.0.1:<Port>`.
 - **Bearer-Pflicht:** eine Middleware vor `/mcp` vergleicht `Authorization: Bearer <Schlüssel>` in
   konstanter Zeit. Fehlt oder falsch: 401, ohne Details.
-- **Host-Prüfung:** erlaubt `127.0.0.1:<Port>` und `localhost:<Port>`, sonst 403 (Schutz gegen
+- **Host-Prüfung:** erlaubt `127.0.0.1:<Port>` und `localhost:<Port>`, sonst 421 (Schutz gegen
   DNS-Rebinding). Origin: fehlend oder einer dieser beiden Hosts.
 - **`/ok`** ohne Schlüssel: antwortet 200 mit `web-vault ok` und nichts weiter. Dient der Diagnose
-  (`000` = Weg zu, `401` = Schlüssel, `403` = Host-Header).
+  (`000` = Weg zu, `401` = Schlüssel, `421` = Host-Header).
 - **Port:** Standard 8765, im Assistenten einstellbar. Ist der Port unter Windows belegt, beendet sich
   der Dienst mit einer Meldung im Log; das Verwaltungsfenster zeigt sie an. Das verhindert auch eine
   zweite Instanz.

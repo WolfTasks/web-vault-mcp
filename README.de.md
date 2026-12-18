@@ -141,6 +141,20 @@ Gegen das Auslesen des Anmeldeinformationsspeichers durch Claude selbst. Die Syn
 
 Dies ist in den Tests geprüft, muss aber **einmal live in Claude Code** verifiziert werden: erster Schreibzugriff gegen ein harmloses Ziel, z. B. ein Kommentar an einem Test-Ticket.
 
+## Container-Modus (Firmenrechner)
+
+Für PCs, auf denen Claude Code in einem Incus-Container in WSL läuft und Windows nicht direkt erreicht (WSL im Modus `nat`). web-vault läuft dann als kleiner lokaler HTTP-Dienst unter Windows (`127.0.0.1:8765`, geschützt durch einen Verbindungsschlüssel als Bearer-Token), und ein Reverse-SSH-Tunnel führt ihn durch WSL in den Container. Claude im Container sieht dieselben drei Werkzeuge; die Tokens der Seiten bleiben im Windows-Anmeldeinformationsspeicher.
+
+Voraussetzungen: WSL mit laufendem `sshd` (Schlüssel-Anmeldung für deinen WSL-Benutzer), ein Incus-Container, den du verwalten darfst (`incus-admin`), und `claude` im Container. Adminrechte oder `sudo` sind nicht nötig.
+
+Einrichten: im web-vault-Fenster **„Container-Modus ...“** wählen und dem Assistenten folgen. Er prüft die Voraussetzungen, erzeugt einen SSH-Schlüssel und den Verbindungsschlüssel, trägt den Schlüssel in `~/.ssh/authorized_keys` in WSL ein, legt ein Incus-Proxy-Gerät `web-vault` an und trägt den MCP-Server `web-vault` im Container ein (Benutzer-Ebene). Danach startet der Dienst bei der Windows-Anmeldung (Autostart-Wert `web-vault-container`). Der Dienst startet WSL nie selbst; er wartet, bis WSL läuft, und verbindet sich nach einem WSL-Neustart neu. Den Assistenten zweimal auszuführen ist unbedenklich. Zur Fehlersuche: `web-vault container run | stop | status`; das Protokoll liegt in `%LOCALAPPDATA%\web-vault-mcp\container.log`.
+
+Bekannte Grenze: Der Verbindungsschlüssel liegt in der Claude-Konfiguration des Containers. Alles, was dort als dieser Benutzer läuft, kann ihn lesen und die drei Werkzeuge aufrufen (Schreibzugriffe brauchen weiter deine Bestätigung unter Windows). Den Container also zur vertrauenswürdigen Seite zählen.
+
+Entfernen: **„Container-Modus entfernen“** im selben Fenster löscht Proxy-Gerät, MCP-Eintrag, `authorized_keys`-Zeile, Autostart und gespeicherten Schlüssel. Vor dem Deinstallieren von web-vault ausführen; der Deinstaller beendet nur den Dienst und zeigt die Befehle zum manuellen Aufräumen.
+
+Eine Checkliste für den ersten Test auf einem echten Firmenrechner steht in [docs/firmenrechner-container-modus-test.md](docs/firmenrechner-container-modus-test.md).
+
 ## Entwicklung
 
 Voraussetzung: Python >= 3.12 (getestet mit 3.14).
