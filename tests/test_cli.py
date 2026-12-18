@@ -237,3 +237,14 @@ def test_cli_serve_unchanged(store, monkeypatch):
     monkeypatch.setattr(web_vault.server, "run", lambda: calls.append(1))
     assert run(store, ["serve"]) == 0
     assert calls == [1]
+
+
+def test_cli_container_status_shows_last_start_error(store, monkeypatch, capsys):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "status", lambda: None)
+    monkeypatch.setattr(service, "read_last_error", lambda: "windows_port_busy")
+    assert run(store, ["container", "status"]) == 1
+    from web_vault.i18n import t
+
+    assert t("container.state.windows_port_busy") in capsys.readouterr().out

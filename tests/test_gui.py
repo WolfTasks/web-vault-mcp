@@ -326,3 +326,27 @@ def test_dialog_close_works_when_idle(root):
     settle(root, dialog)
     dialog.cancel()
     assert not dialog.winfo_exists()
+
+
+def test_status_off_shows_last_error_when_configured(root, store):
+    cfg = ContainerConfig("Ubuntu", "dev-ct", "user1000", "me", 8765)
+    window = gui.MainWindow(root, store, status_fn=lambda: None,
+                            last_error_fn=lambda: "windows_port_busy", config_fn=lambda: cfg)
+    assert window.container_status.cget("text") == i18n.t(
+        "container.status.off_reason", reason=i18n.t("container.state.windows_port_busy"))
+    window.config_fn = lambda: None  # not set up: no stale reason shown
+    window.update_container_status()
+    assert window.container_status.cget("text") == i18n.t("container.status.off")
+
+
+def test_status_tick_survives_exceptions(root, store, monkeypatch):
+    scheduled = []
+    window = gui.MainWindow(root, store, status_fn=lambda: None, last_error_fn=lambda: None)
+    monkeypatch.setattr(window.root, "after", lambda ms, fn, *a: scheduled.append(fn))
+
+    def boom():
+        raise OSError("state file locked")
+
+    window.status_fn = boom
+    window._tick_status()  # must not raise
+    assert scheduled == [window._tick_status]

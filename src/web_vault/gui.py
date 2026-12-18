@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from web_vault import forms
-from web_vault.container import service, setup
+from web_vault.container import setup
 from web_vault.container.config import ContainerConfig, load_config
 from web_vault.container.wsl import Wsl
 from web_vault.forms import FormError, SiteForm
@@ -482,10 +482,19 @@ class ContainerDialog(_Dialog):
 
 
 class MainWindow:
-    def __init__(self, root: tk.Tk, store: SiteStore, *, status_fn=service.status, wsl_factory=Wsl):
+    def __init__(self, root: tk.Tk, store: SiteStore, *, status_fn=None, wsl_factory=Wsl,
+                 last_error_fn=None, config_fn=load_config):
+        # The service module is imported only when needed (it never pulls in the HTTP server).
+        if status_fn is None or last_error_fn is None:
+            from web_vault.container import service
+
+            status_fn = status_fn or service.status
+            last_error_fn = last_error_fn or service.read_last_error
         self.root = root
         self.store = store
         self.status_fn = status_fn
+        self.last_error_fn = last_error_fn
+        self.config_fn = config_fn
         self.wsl_factory = wsl_factory
         self._results: queue.Queue[tuple[bool, str]] = queue.Queue()
         self._testing = False
@@ -582,15 +591,21 @@ class MainWindow:
 
     def update_container_status(self) -> None:
         state = self.status_fn()
-        if state is None:
-            text = t("container.status.off")
+        if state is not None:
+            text = t("container.status.on", state=setup.state_text(str(state.tunnel)))
         else:
-            text = t("container.status.on", state=t(f"container.state.{state.tunnel}"))
+            reason = self.last_error_fn() if self.config_fn() is not None else None
+            text = (t("container.status.off_reason", reason=setup.state_text(reason))
+                    if reason else t("container.status.off"))
         self.container_status.configure(text=text)
 
     def _tick_status(self) -> None:
-        self.update_container_status()
+        # Schedule first: an error in one refresh must never freeze the status line.
         self.root.after(STATUS_REFRESH_MS, self._tick_status)
+        try:
+            self.update_container_status()
+        except Exception:  # noqa: BLE001 - keep the last text, try again next tick
+            pass
 
     def container(self) -> None:
         self._run_dialog(ContainerDialog(self.root, self.wsl_factory()))
