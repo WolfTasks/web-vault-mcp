@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "web-vault-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local MCP server that keeps website credentials in the Windows Credential Manager"
 requires-python = ">=3.12"
 license = "MIT"
