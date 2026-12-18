@@ -48,17 +48,34 @@ def test_read_state_garbage(tmp_path):
     assert service.read_state(p) is None
 
 
+def _st(started=100.0):
+    return ServiceState(42, "connected", "", 8765, 1.0, started)
+
+
 def test_status_none_when_pid_dead(tmp_path):
     p = tmp_path / "s.json"
-    service.write_state(ServiceState(42, "connected", "", 8765, 1.0), p)
-    assert service.status(p, alive=lambda pid: False) is None
-    assert service.status(p, alive=lambda pid: True).pid == 42
+    service.write_state(_st(), p)
+    assert service.status(p, started_of=lambda pid: None) is None
+    assert service.status(p, started_of=lambda pid: 100.0).pid == 42
 
 
-def test_pid_alive_real():
+def test_status_none_when_pid_reused(tmp_path):
+    p = tmp_path / "s.json"
+    service.write_state(_st(), p)
+    assert service.status(p, started_of=lambda pid: 5000.0) is None
+
+
+def test_status_none_for_state_without_started(tmp_path):
+    p = tmp_path / "s.json"
+    service.write_state(_st(0.0), p)
+    assert service.status(p, started_of=lambda pid: 0.0) is None
+
+
+def test_proc_started_real():
     import os
-    assert service._pid_alive(os.getpid())
-    assert not service._pid_alive(0x7FFFFFF0)
+    t = service._proc_started(os.getpid())
+    assert t and t > 0
+    assert service._proc_started(0x7FFFFFF0) is None
 
 
 def test_run_without_config_exits_2(appdir, fake_keyring):
@@ -91,9 +108,9 @@ def test_run_port_busy_exits_3(appdir, fake_keyring):
 
 def test_stop_calls_taskkill_tree(tmp_path):
     p = tmp_path / "s.json"
-    service.write_state(ServiceState(4711, "connected", "", 8765, 1.0), p)
+    service.write_state(ServiceState(4711, "connected", "", 8765, 1.0, 100.0), p)
     calls = []
-    assert service.stop_service(p, kill=calls.append, alive=lambda pid: True) is True
+    assert service.stop_service(p, kill=calls.append, started_of=lambda pid: 100.0) is True
     assert calls[0][0].lower().startswith("taskkill")
     assert "/PID" in calls[0] and "4711" in calls[0] and "/T" in calls[0] and "/F" in calls[0]
     assert not p.exists()
@@ -103,9 +120,34 @@ def test_stop_without_state_or_dead_pid(tmp_path):
     p = tmp_path / "s.json"
     calls = []
     assert service.stop_service(p, kill=calls.append) is False
-    service.write_state(ServiceState(4711, "connected", "", 8765, 1.0), p)
-    assert service.stop_service(p, kill=calls.append, alive=lambda pid: False) is False
+    service.write_state(_st(), p)
+    assert service.stop_service(p, kill=calls.append, started_of=lambda pid: None) is False
     assert calls == [] and not p.exists()
+
+
+def test_stop_does_not_kill_reused_pid(tmp_path):
+    p = tmp_path / "s.json"
+    service.write_state(_st(), p)
+    calls = []
+    assert service.stop_service(p, kill=calls.append, started_of=lambda pid: 9999.0) is False
+    assert calls == [] and not p.exists()
+
+
+def test_run_records_own_start_time(appdir, fake_keyring):
+    import os
+    get_or_create_key(fake_keyring)
+    path = make_cfg(appdir, free_port())
+    seen = []
+
+    class Guard(FakeGuard):
+        def run(self):
+            self.on_state("connected", "")
+            seen.append(service.read_state(appdir / "container-state.json"))
+
+    service.run_service(config_path=path, backend=fake_keyring, wsl=object(),
+                        guard_factory=Guard, app_factory=lambda k, p: Starlette())
+    assert seen[0].pid == os.getpid()
+    assert seen[0].started == service._proc_started(os.getpid())
 
 
 class FakeGuard:
