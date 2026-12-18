@@ -1,6 +1,10 @@
 """Dedicated SSH key and the restricted authorized_keys line."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import os
 import subprocess
 from pathlib import Path
 
@@ -26,6 +30,39 @@ def ensure_key(base: Path, runner=subprocess.run) -> str:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     return pub.read_text(encoding="utf-8").strip()
+
+
+def restrict_acl(priv: Path, runner=subprocess.run) -> None:
+    """Private key readable by the current user only (OpenSSH refuses keys others can read).
+
+    Removes inherited ACEs and grants the user full control; raises on failure."""
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        raise OSError("USERNAME is not set")
+    runner(["icacls", str(priv), "/inheritance:r", "/grant:r", f"{user}:F"],
+           check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _host_matches(field: str, host: str) -> bool:
+    if field.startswith("|1|"):  # hashed entry: |1|base64(salt)|base64(hmac-sha1(salt, host))
+        try:
+            _, _, salt, digest = field.split("|")
+            mac = hmac.new(base64.b64decode(salt), host.encode(), hashlib.sha1).digest()
+            return hmac.compare_digest(mac, base64.b64decode(digest))
+        except ValueError:
+            return False
+    return host in field.split(",")
+
+
+def forget_host(known_hosts: Path, host: str) -> None:
+    """Drop every entry for host from web-vault's own known_hosts (others stay)."""
+    try:
+        text = Path(known_hosts).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    kept = [ln for ln in text.splitlines()
+            if not (ln.split() and not ln.startswith("#") and _host_matches(ln.split()[0], host))]
+    Path(known_hosts).write_text(_join(kept), encoding="utf-8")
 
 
 def authorized_line(pub: str, port: int) -> str:

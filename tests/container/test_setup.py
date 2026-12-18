@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from web_vault.container import setup
+from web_vault import i18n
+from web_vault.container import service, setup
 from web_vault.container.config import ContainerConfig, get_key, load_config
 from web_vault.container.service import ServiceState
 from web_vault.container.setup import Check, StepResult
@@ -108,7 +109,8 @@ def fake_runner(cmd, **kw):
 
 def run_setup(w, fake_keyring, reg=None, **kw):
     kw.setdefault("runner", fake_runner)
-    kw.setdefault("start", lambda: (True, "connected"))
+    kw.setdefault("start", lambda **k: (True, "connected"))
+    kw.setdefault("acl", lambda p: None)
     kw.setdefault("probe", lambda wsl, cfg: StepResult("probe", True, "ok"))
     return setup.set_up(w, CFG, backend=fake_keyring, reg=reg or FakeWinreg(), **kw)
 
@@ -200,9 +202,21 @@ def test_setup_rejects_empty_fields(fake_keyring):
 
 
 def test_setup_start_failure(fake_keyring):
-    res = run_setup(healthy_wsl(), fake_keyring, start=lambda: (False, "refused"))
+    seen = []
+    res = run_setup(healthy_wsl(), fake_keyring,
+                    start=lambda **k: seen.append(k) or (False, "refused"))
+    assert seen == [{"port": 8765}]
     assert res[-1].step == "start" and not res[-1].ok
-    assert res[-1].message_key == "container.step.start_failed" and res[-1].detail == "refused"
+    assert res[-1].message_key == "container.step.start_failed"
+    assert res[-1].detail == i18n.t("container.state.refused")
+
+
+@pytest.mark.parametrize("reason", ["no_config", "no_key", "windows_port_busy", "http_failed",
+                                    "failed", "no_status", "port_in_use", "key_permissions"])
+def test_setup_start_failure_reason_translated(fake_keyring, reason):
+    res = run_setup(healthy_wsl(), fake_keyring, start=lambda **k: (False, reason))
+    assert res[-1].detail == i18n.t(f"container.state.{reason}")
+    assert res[-1].detail != reason
 
 
 class Clock:
@@ -296,3 +310,118 @@ def test_final_probe_codes():
     assert not probe("000", "401").ok
     assert not probe("200", "200").ok
     assert probe("none", "none").ok
+
+
+def _start(**kw):
+    clk = kw.pop("clk")
+    kw.setdefault("stop", lambda: None)
+    kw.setdefault("popen", lambda *a, **k: None)
+    kw.setdefault("command", lambda: "x")
+    kw.setdefault("last_error", lambda: None)
+    kw.setdefault("clear_error", lambda: None)
+    kw.setdefault("port_free", lambda p: True)
+    return setup._start_service(sleep=clk.sleep, clock=clk, **kw)
+
+
+def test_start_service_returns_last_error_reason_quickly():
+    clk = Clock()
+    cleared, launched = [], []
+    ok, last = _start(clk=clk, status=lambda: None, clear_error=lambda: cleared.append(clk.t),
+                      popen=lambda *a, **k: launched.append(clk.t),
+                      last_error=lambda: "windows_port_busy" if launched else None)
+    assert not ok and last == "windows_port_busy" and clk.t < 1
+    assert cleared and cleared[0] <= launched[0]  # a stale record is cleared before launching
+
+
+def test_start_service_waits_for_windows_port_after_stop():
+    clk = Clock()
+    launched = []
+    ok, _ = _start(clk=clk, port=8765, status=lambda: _st("connected"),
+                   port_free=lambda p: clk.t >= 1.0,
+                   popen=lambda *a, **k: launched.append(clk.t))
+    assert ok and 1.0 <= launched[0] < 1.2
+
+
+def test_start_service_port_wait_is_bounded():
+    clk = Clock()
+    launched = []
+    _start(clk=clk, port=8765, status=lambda: _st("connected"), port_free=lambda p: False,
+           popen=lambda *a, **k: launched.append(clk.t))
+    assert 5.0 <= launched[0] < 5.2
+
+
+def test_key_step_restricts_acl_and_forgets_host_key(fake_keyring):
+    kh = setup.app_dir() / "ssh" / "known_hosts"
+    kh.parent.mkdir(parents=True)
+    kh.write_text("web-vault-wsl ssh-ed25519 OLD\n", encoding="utf-8")
+    acl_calls = []
+    res = run_setup(healthy_wsl(), fake_keyring, acl=acl_calls.append)
+    assert res[0].ok
+    assert acl_calls == [setup.app_dir() / "ssh" / "id_ed25519"]
+    assert "web-vault-wsl" not in kh.read_text(encoding="utf-8")
+
+
+def test_key_step_acl_failure_is_clean(fake_keyring):
+    import subprocess
+
+    def bad(p):
+        raise subprocess.CalledProcessError(5, ["icacls"])
+
+    res = run_setup(healthy_wsl(), fake_keyring, acl=bad)
+    assert len(res) == 1 and not res[0].ok
+    assert res[0].message_key == "container.step.key_acl_failed" and res[0].detail == ""
+
+
+def test_key_step_default_acl_uses_icacls_via_runner(fake_keyring, monkeypatch):
+    monkeypatch.setenv("USERNAME", "max")
+    cmds = []
+
+    def runner(cmd, **kw):
+        cmds.append(cmd)
+        if cmd[0] == "ssh-keygen":
+            fake_runner(cmd, **kw)
+
+    setup.set_up(healthy_wsl(), CFG, backend=fake_keyring, reg=FakeWinreg(), runner=runner,
+                 start=lambda **k: (True, "connected"),
+                 probe=lambda wsl, cfg: StepResult("probe", True, "ok"))
+    assert [c[0] for c in cmds] == ["ssh-keygen", "icacls"]
+    assert cmds[1][-1] == "max:F"
+
+
+def _remove_with(w, fake_keyring):
+    return {r.step: r for r in setup.remove(w, CFG, backend=fake_keyring, reg=FakeWinreg(),
+                                            stop=lambda: False)}
+
+
+def test_remove_reports_failed_incus_and_mcp():
+    from tests.conftest import MemoryKeyring
+    w = healthy_wsl(FsWsl)
+    w.rules.insert(0, (r"device remove", Result(1, "", "Error: Instance is not running")))
+    w.rules.insert(0, (r"claude mcp remove", Result(1, "", "Error: Instance is not running")))
+    res = _remove_with(w, MemoryKeyring())
+    assert not res["proxy_device"].ok and "not running" in res["proxy_device"].detail
+    assert not res["mcp_remove"].ok
+
+
+def test_remove_command_not_found_is_a_failure():
+    from tests.conftest import MemoryKeyring
+    w = healthy_wsl(FsWsl)
+    w.rules.insert(0, (r"claude mcp remove", Result(127, "-bash: claude: command not found\n", "")))
+    assert not _remove_with(w, MemoryKeyring())["mcp_remove"].ok
+
+
+def test_remove_already_absent_is_ok():
+    from tests.conftest import MemoryKeyring
+    w = healthy_wsl(FsWsl)
+    w.rules.insert(0, (r"device remove", Result(1, "", "Error: Device doesn't exist")))
+    w.rules.insert(0, (r"claude mcp remove",
+                       Result(1, 'No user-scoped MCP server found with name: web-vault\n', "")))
+    res = _remove_with(w, MemoryKeyring())
+    assert res["proxy_device"].ok and res["mcp_remove"].ok
+
+
+def test_remove_clears_last_error():
+    from tests.conftest import MemoryKeyring
+    service.write_last_error("no_key")
+    _remove_with(healthy_wsl(FsWsl), MemoryKeyring())
+    assert service.read_last_error() is None

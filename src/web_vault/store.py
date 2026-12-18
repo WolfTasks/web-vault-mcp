@@ -11,6 +11,7 @@ from keyring.errors import PasswordDeleteError
 from web_vault.site import _NAME_RE, INDEX_KEY, Site
 
 SERVICE = "web-vault-mcp"
+CONTAINER_KEY = "__container_key__"  # container-mode connection key (see container.config)
 
 
 class SiteNotFound(KeyError):
@@ -56,9 +57,10 @@ class SiteStore:
         self._write_index([n for n in names if n != name])
 
     def purge(self) -> int:
-        """Delete every site and the index; entries already missing are ignored."""
+        """Delete every site, the index and the container-mode connection key; entries
+        already missing are ignored. Returns the number of sites."""
         names = self.names()
-        for key in [*names, INDEX_KEY]:
+        for key in [*names, INDEX_KEY, CONTAINER_KEY]:
             try:
                 self._kr.delete_password(SERVICE, key)
             except PasswordDeleteError:
