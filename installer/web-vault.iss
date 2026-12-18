@@ -50,6 +50,8 @@ english.PurgeQuestion=Also delete all saved sites and their tokens from the Wind
 german.PurgeQuestion=Auch alle gespeicherten Seiten samt Token aus dem Windows-Anmeldeinformationsspeicher löschen?%n%nMit Nein bleiben sie für eine spätere Installation erhalten.
 english.PurgeFailed=The saved sites could not be deleted (exit code %1). They remain in the Windows Credential Manager: open Credential Manager > Windows Credentials and remove the entries named web-vault-mcp by hand.
 german.PurgeFailed=Die gespeicherten Seiten konnten nicht gelöscht werden (Exit-Code %1). Sie liegen weiter im Windows-Anmeldeinformationsspeicher: Anmeldeinformationsverwaltung > Windows-Anmeldeinformationen öffnen und die Einträge web-vault-mcp von Hand entfernen.
+english.ContainerLeftover=Container mode was set up on this PC. The uninstaller stopped the service and removed its autostart entry, but WSL and the container were not cleaned up ("Remove container mode" in the web-vault window would have done that). Clean up by hand in WSL:%n%n1. incus config device remove <container> web-vault%n2. incus exec <container> -- su - <user> -c "claude mcp remove --scope user web-vault"%n3. Delete the line ending in "web-vault" from ~/.ssh/authorized_keys
+german.ContainerLeftover=Auf diesem PC wurde der Container-Modus eingerichtet. Der Deinstaller hat den Dienst beendet und den Autostart-Eintrag entfernt, aber WSL und der Container wurden nicht aufgeräumt („Container-Modus entfernen“ im web-vault-Fenster hätte das vorher erledigt). Bitte von Hand in WSL aufräumen:%n%n1. incus config device remove <Container> web-vault%n2. incus exec <Container> -- su - <Benutzer> -c "claude mcp remove --scope user web-vault"%n3. Die Zeile, die auf „web-vault“ endet, aus ~/.ssh/authorized_keys löschen
 
 [Tasks]
 Name: "claudecode"; Description: "{cm:RegisterClaude}"; Check: ClaudeFound
@@ -124,6 +126,11 @@ var
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
+  { Container mode: stop the service and its autostart; errors are ignored. WSL and the container are never touched here. }
+  Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault container stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'web-vault-container');
+  if FileExists(ExpandConstant('{localappdata}\web-vault-mcp\container.json')) then
+    SuppressibleMsgBox(CustomMessage('ContainerLeftover'), mbInformation, MB_OK, IDOK);
   if SuppressibleMsgBox(CustomMessage('PurgeQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
   begin
     if not Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault purge --yes', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then

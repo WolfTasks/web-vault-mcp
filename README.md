@@ -141,6 +141,20 @@ Against Claude itself reading the Credential Manager. The syntax was checked aga
 
 This is covered by the tests but must be verified **once live in Claude Code**: a first write against a harmless target, e.g. a comment on a test ticket.
 
+## Container mode (company PCs)
+
+For PCs where Claude Code runs inside an Incus container in WSL and cannot reach Windows directly (WSL in `nat` mode). web-vault then runs as a small local HTTP service on Windows (`127.0.0.1:8765`, protected by a connection key as bearer token) and a reverse SSH tunnel carries it through WSL into the container. Claude in the container sees the same three tools; the site tokens stay in the Windows Credential Manager.
+
+Requirements: WSL with a running `sshd` (key login for your WSL user), an Incus container you can manage (`incus-admin`), and `claude` installed in the container. No admin rights or `sudo` are needed.
+
+Setup: in the web-vault window click **"Container mode ..."** and follow the wizard. It checks the requirements, creates an SSH key and the connection key, adds the key to `~/.ssh/authorized_keys` in WSL, adds an Incus proxy device `web-vault` and registers the `web-vault` MCP server in the container (user scope). Afterwards the service starts at Windows sign-in (autostart value `web-vault-container`). The service never starts WSL itself; it waits until WSL is running and reconnects after a WSL restart. Running the wizard twice is safe. For troubleshooting: `web-vault container run | stop | status`; the log is `%LOCALAPPDATA%\web-vault-mcp\container.log`.
+
+Known limit: the connection key is stored in the container's Claude configuration, so everything running in that container as that user can read it and can call the three tools (write requests still need your confirmation on Windows). Treat the container as part of the trusted side.
+
+Removal: **"Remove container mode"** in the same dialog removes the proxy device, the MCP entry, the `authorized_keys` line, the autostart and the stored key. Run it before uninstalling web-vault; the uninstaller only stops the service and shows the manual cleanup commands.
+
+A checklist for the first test on a real company PC is in [docs/firmenrechner-container-modus-test.md](docs/firmenrechner-container-modus-test.md) (German).
+
 ## Development
 
 Requirements: Python >= 3.12 (tested with 3.14).
