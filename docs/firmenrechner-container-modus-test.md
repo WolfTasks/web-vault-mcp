@@ -16,7 +16,7 @@ Rahmen:
 - Der Schlüssel (Verbindungsschlüssel, Bearer-Token) darf **nirgends** ausgegeben und nicht in die
   Ergebnisse kopiert werden. Wo ein Befehl ihn ausgeben könnte, steht der Hinweis dabei.
 - Der IntelliJ-Tunnel bleibt unberührt.
-- Dauer: etwa 45 Minuten. `<DIST>` steht für den Namen der WSL-Distribution (`wsl -l -q`),
+- Dauer: etwa 60 Minuten. `<DIST>` steht für den Namen der WSL-Distribution (`wsl -l -q`),
   `<CT>` für den Container (`incus list`).
 
 > Bitte prüfe die Ausgaben vor dem Weitergeben. Für die Auswertung zählen nur die Ergebnisse in der
@@ -98,6 +98,17 @@ Kontrolle unter Windows (gibt keinen Schlüssel aus):
 reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v web-vault-container
 ```
 
+Zugriffsrechte der SSH-Schlüsseldatei (gibt keinen Schlüssel aus, nur die Berechtigten):
+
+```bat
+icacls "%LOCALAPPDATA%\web-vault-mcp\ssh\id_ed25519"
+```
+
+Erwartet: genau **ein** Eintrag, dein eigener Benutzer mit `(F)`, keine Zeilen mit `(I)` (geerbt),
+kein `Administratoren`, `SYSTEM` oder `Benutzer`. Notiere nur die Zahl der Einträge und ob einer
+geerbt ist. Stehen dort mehr Einträge, meldet der Dienst später womöglich "SSH-Schlüsseldatei ist für
+andere lesbar".
+
 ## Schritt 3: Abschlusstest und Schlüssel im Container (`wsl.exe --exec`-Weg)
 
 Der Verbindungsschlüssel wird über `wsl.exe --exec` und stdin in den MCP-Eintrag im Container
@@ -107,11 +118,11 @@ Im Container als der Claude-Benutzer. **Die Ausgabe von `claude mcp get` nicht w
 kann den Schlüssel zeigen. Es zählt nur das Ergebnis der zweiten Zeile:
 
 ```bash
-claude mcp get web-vault > /tmp/wv-mcp.txt 2>&1
-grep -Eci 'authorization: *bearer +[^ ]{8,}' /tmp/wv-mcp.txt; rm -f /tmp/wv-mcp.txt
+claude mcp get web-vault 2>&1 | grep -Eci 'authorization: *bearer +[^ ]{8,}'
 ```
 
-Erwartet: `1`. Bei `0` ist der Header leer oder fehlt (Befund: Übergabe über `--exec` fehlgeschlagen).
+Die Ausgabe von `claude mcp get` geht direkt in `grep` und wird nirgends gespeichert; es erscheint
+nur eine Zahl. Erwartet: `1`. Bei `0` ist der Header leer oder fehlt (Befund: Übergabe über `--exec` fehlgeschlagen).
 Ob `claude mcp get` den Header überhaupt zeigt, hängt von der Version ab. Dann gilt der Praxistest:
 
 1. `claude` im Container starten und `/mcp` öffnen: `web-vault` muss "connected" sein.
@@ -142,12 +153,11 @@ Läuft in der WSL-Distribution Docker (Netz `docker0`), kann `hostname -I` eine 
 liefern. Der Dienst nimmt die erste. In WSL:
 
 ```bash
-hostname -I | awk '{print $1}' | sed 's/[0-9]*$/x/'   # nur das Netz, nicht die ganze IP weitergeben
-ip -o -4 addr show | awk '{print $2}'
+first=$(hostname -I | awk '{print $1}'); ip -o -4 addr show | awk -v a="$first" '{split($4, p, "/")} p[1] == a {print "erste Adresse gehoert zu: " $2}'; unset first
 ```
 
-Notiere nur, ob die **erste** Adresse zu `eth0` oder zu `docker0` (oder einer anderen Schnittstelle)
-gehört, und ob der Dienst danach verbunden ist (`container status`, Fenster). Mit Docker laufend
+Ausgegeben wird nur der Name der Schnittstelle, keine Adresse. Notiere nur, ob die **erste** Adresse
+zu `eth0` oder zu `docker0` (oder einer anderen Schnittstelle) gehört, und ob der Dienst danach verbunden ist (`container status`, Fenster). Mit Docker laufend
 und ohne: beides probieren, falls möglich.
 
 ## Schritt 6: WSL neu starten
@@ -181,7 +191,17 @@ Im Fenster **Einrichten** ein zweites Mal ausführen. Erwartet: alle Schritte gr
 MCP-Eintrag (`claude mcp list` im Container zeigt `web-vault` einmal), und der Abschlusstest aus
 Schritt 3 klappt unverändert.
 
-## Schritt 10: Entfernen
+## Schritt 10: web-vault aktualisieren, während der Dienst läuft
+
+Der Dienst läuft und ist verbunden (`container status`). Das Setup **noch einmal** installieren
+(gleiche oder neuere Version), das web-vault-Fenster vorher schließen.
+
+Erwartet: keine Meldung über gesperrte Dateien, das Setup läuft durch. Der Installer beendet den
+Dienst vorher und startet ihn danach wieder: kurz danach meldet `%WV% -m web_vault container status`
+wieder "läuft" mit einer **neuen** PID, und `/ok` im Container liefert `200`. Notiere, ob eine
+Meldung kam und ob der Dienst von selbst wieder lief.
+
+## Schritt 11: Entfernen
 
 1. **"Container-Modus entfernen"** im Fenster. Erwartet: alle Schritte grün.
 2. Kontrolle in WSL und im Container:
@@ -195,6 +215,17 @@ incus exec <CT> -- su - <BENUTZER> -c 'claude mcp list' | grep -c web-vault
 Erwartet: jeweils `0`. Unter Windows: `reg query ... /v web-vault-container` findet nichts mehr,
 `container status` meldet "nicht eingerichtet" bzw. "läuft nicht". Der IntelliJ-Tunnel ist
 unverändert. Der Rest (stdio-Eintrag von web-vault in Windows-Claude) funktioniert weiter.
+
+## Schritt 12: Deinstallieren (optional, zuletzt)
+
+Nur wenn web-vault danach nicht mehr gebraucht wird oder sofort neu installiert wird. Container-Modus
+noch einmal einrichten (Schritt 2), dann web-vault über "Apps & Features" deinstallieren, **ohne**
+vorher "Container-Modus entfernen".
+
+Erwartet: Der Deinstaller zeigt den Hinweis, dass WSL und Container von Hand aufzuräumen sind, und
+läuft ohne Fehler durch. Danach: `tasklist | findstr /i "pythonw ssh"` zeigt keinen web-vault-Dienst
+und kein `ssh.exe` des Tunnels mehr, `reg query ... /v web-vault-container` findet nichts. Die
+Aufräumschritte aus dem Hinweis in WSL ausführen und mit den Befehlen aus Schritt 11 prüfen (je `0`).
 
 ---
 
@@ -213,6 +244,7 @@ web-vault-Setup ließ sich installieren:           ja / nein (Meldung: ...)
 2  Einrichten:                                    alle Schritte grün / Fehler bei: ...
 2  Proxy-Gerät / authorized_keys je genau 1:      ja / nein
 2  Autostart-Wert vorhanden:                      ja / nein
+2  Schlüsseldatei: Einträge / geerbte:            ... / ja / nein
 3  Bearer im MCP-Eintrag nicht leer:              ja (1) / nein (0) / nicht prüfbar, /mcp "connected": ja / nein
 3  /ok, /mcp ohne Schlüssel, falscher Host:       (Codes, erwartet 200 / 401 / 421)
 4  list_sites / web_read im Container:            ok / Fehler (Meldung: ...)
@@ -227,6 +259,9 @@ web-vault-Setup ließ sich installieren:           ja / nein (Meldung: ...)
 8  Port in WSL belegt: Meldung sichtbar:          ja / nein
 8  Endlos-Neustarten:                             nein / ja
 9  Zweimal einrichten: je genau 1 Eintrag:        ja / nein
-10 Entfernen: alles weg (je 0):                   ja / nein (übrig: ...)
+10 Update bei laufendem Dienst: Meldung:          keine / ja (Meldung: ...)
+10 Dienst danach von selbst wieder da:            ja / nein
+11 Entfernen: alles weg (je 0):                   ja / nein (übrig: ...)
+12 Deinstallieren: Hinweis erschien, kein Rest:   ja / nein / nicht getestet
 Sonstiges / Auffälligkeiten:
 ```

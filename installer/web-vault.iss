@@ -114,10 +114,37 @@ begin
     SuppressibleMsgBox(FmtMessage(CustomMessage('ClaudeFailed'), [IntToStr(Code), McpAddCommand()]), mbError, MB_OK, IDOK);
 end;
 
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  ContainerRunValue = 'web-vault-container';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  { Update: a running container service holds files in python\ (InstallDelete, file copy).
+    Stop it first; errors are ignored (no service, old version without container mode). }
+  if FileExists(ExpandConstant('{app}\python\python.exe')) then
+    Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault container stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure StartContainerService();
+var
+  Code: Integer;
+begin
+  { Container mode was set up (autostart value present): start the service again after the update. }
+  if RegValueExists(HKCU, RunKey, ContainerRunValue) then
+    Exec(ExpandConstant('{app}\python\pythonw.exe'), '-m web_vault container run', '', SW_HIDE, ewNoWait, Code);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('claudecode') then
+  if CurStep <> ssPostInstall then
+    Exit;
+  if WizardIsTaskSelected('claudecode') then
     RegisterWithClaude();
+  StartContainerService();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -128,7 +155,7 @@ begin
     Exit;
   { Container mode: stop the service and its autostart; errors are ignored. WSL and the container are never touched here. }
   Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault container stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'web-vault-container');
+  RegDeleteValue(HKCU, RunKey, ContainerRunValue);
   if FileExists(ExpandConstant('{localappdata}\web-vault-mcp\container.json')) then
     SuppressibleMsgBox(CustomMessage('ContainerLeftover'), mbInformation, MB_OK, IDOK);
   if SuppressibleMsgBox(CustomMessage('PurgeQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
