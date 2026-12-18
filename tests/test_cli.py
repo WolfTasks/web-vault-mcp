@@ -189,3 +189,51 @@ def test_module_entrypoint():
 
     result = subprocess.run([sys.executable, "-m", "web_vault", "--help"], capture_output=True, text=True)
     assert result.returncode == 0 and "purge" in result.stdout and "gui" in result.stdout
+
+
+def test_cli_container_status_prints_state(store, monkeypatch, capsys):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "status",
+                        lambda: service.ServiceState(4711, "connected", "", 8765, 1.0))
+    assert run(store, ["container", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "4711" in out and "connected" in out
+
+
+def test_cli_container_status_not_running(store, monkeypatch, capsys):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "status", lambda: None)
+    assert run(store, ["container", "status"]) == 1
+    assert capsys.readouterr().out.strip()
+
+
+def test_cli_container_default_is_run(store, monkeypatch):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "run_service", lambda: 0)
+    assert run(store, ["container"]) == 0
+
+
+def test_cli_container_run_exit_codes_print_message(store, monkeypatch, capsys):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "run_service", lambda: 2)
+    assert run(store, ["container", "run"]) == 2
+    assert capsys.readouterr().err.strip()
+
+
+def test_cli_container_stop(store, monkeypatch, capsys):
+    from web_vault.container import service
+
+    monkeypatch.setattr(service, "stop_service", lambda: True)
+    assert run(store, ["container", "stop"]) == 0
+    assert capsys.readouterr().out.strip()
+
+
+def test_cli_serve_unchanged(store, monkeypatch):
+    calls = []
+    monkeypatch.setattr(web_vault.server, "run", lambda: calls.append(1))
+    assert run(store, ["serve"]) == 0
+    assert calls == [1]
