@@ -56,6 +56,8 @@ class Wsl:
                               input=data, timeout=timeout)
         except subprocess.TimeoutExpired:
             return Result(124, "", "timeout")
+        except OSError:
+            return Result(127, "", "wsl.exe not found")
         return Result(proc.returncode,
                       (proc.stdout or b"").decode("utf-8", errors="replace"),
                       (proc.stderr or b"").decode("utf-8", errors="replace"))

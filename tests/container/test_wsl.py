@@ -51,3 +51,9 @@ def test_creationflags_no_window():
     stub = Stub()
     Wsl(runner=stub).sh("Ubuntu", "true")
     assert stub.calls[0][1]["creationflags"] & subprocess.CREATE_NO_WINDOW
+
+
+def test_sh_oserror_gives_result_code_127():
+    stub = Stub(exc=FileNotFoundError("wsl.exe"))
+    res = Wsl(runner=stub).sh("Ubuntu", "true")
+    assert res == Result(127, "", "wsl.exe not found") and not res.ok
