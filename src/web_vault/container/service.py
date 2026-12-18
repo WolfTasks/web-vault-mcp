@@ -33,6 +33,7 @@ class ServiceState:
     detail: str
     port: int
     updated: float
+    started: float = 0.0  # creation time of the service process
 
 
 def _state_path(path: Path | None) -> Path:
@@ -51,41 +52,57 @@ def read_state(path: Path | None = None) -> ServiceState | None:
     try:
         d = json.loads(_state_path(path).read_text(encoding="utf-8"))
         return ServiceState(pid=int(d["pid"]), tunnel=d["tunnel"], detail=str(d["detail"]),
-                            port=int(d["port"]), updated=float(d["updated"]))
+                            port=int(d["port"]), updated=float(d["updated"]),
+                            started=float(d.get("started", 0.0)))
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def _pid_alive(pid: int) -> bool:
+def _proc_started(pid: int) -> float | None:
+    """Creation time (seconds since 1601) of a live process, else None."""
     if pid <= 0:
-        return False
+        return None
     k32 = ctypes.windll.kernel32
     k32.OpenProcess.restype = ctypes.c_void_p
     handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return False
+        return None
+    h = ctypes.c_void_p(handle)
     try:
         code = ctypes.c_ulong()
-        return bool(k32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) \
-            and code.value == STILL_ACTIVE
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != STILL_ACTIVE:
+            return None
+        times = [ctypes.c_ulonglong() for _ in range(4)]
+        if not k32.GetProcessTimes(h, *(ctypes.byref(x) for x in times)):
+            return None
+        return times[0].value / 10_000_000
     finally:
-        k32.CloseHandle(ctypes.c_void_p(handle))
+        k32.CloseHandle(h)
 
 
-def status(path: Path | None = None, *, alive=_pid_alive) -> ServiceState | None:
+def _is_our_service(state: ServiceState, started_of) -> bool:
+    """True only if the pid is alive AND is the same process that wrote the state
+    (guards against pid reuse after a crash or reboot left a stale file)."""
+    if not state.started:
+        return False
+    current = started_of(state.pid)
+    return current is not None and abs(current - state.started) < 0.001
+
+
+def status(path: Path | None = None, *, started_of=_proc_started) -> ServiceState | None:
     state = read_state(path)
-    return state if state is not None and alive(state.pid) else None
+    return state if state is not None and _is_our_service(state, started_of) else None
 
 
 def _taskkill(cmd: list[str]) -> None:
     subprocess.run(cmd, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, check=False)
 
 
-def stop_service(path: Path | None = None, kill=_taskkill, *, alive=_pid_alive) -> bool:
+def stop_service(path: Path | None = None, kill=_taskkill, *, started_of=_proc_started) -> bool:
     state = read_state(path)
     if state is None:
         return False
-    running = alive(state.pid)
+    running = _is_our_service(state, started_of)
     if running:
         kill(["taskkill", "/PID", str(state.pid), "/T", "/F"])
     _state_path(path).unlink(missing_ok=True)
@@ -137,13 +154,15 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
 
     state_file = base / STATE_FILE
     last: list[tuple[str, str]] = []
+    started = _proc_started(os.getpid()) or 0.0
 
     def on_state(tunnel: TunnelState, detail: str) -> None:
         if not last or last[-1] != (tunnel, detail):
             last[:] = [(tunnel, detail)]
             LOGGER.info("tunnel %s %s", tunnel, detail)
         try:
-            write_state(ServiceState(os.getpid(), tunnel, detail, cfg.port, time.time()), state_file)
+            write_state(ServiceState(os.getpid(), tunnel, detail, cfg.port, time.time(), started),
+                        state_file)
         except Exception as exc:  # noqa: BLE001 - never let a state write kill the tunnel
             LOGGER.error("could not write state file: %s", exc)
 
