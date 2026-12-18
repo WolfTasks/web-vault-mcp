@@ -55,3 +55,40 @@ def test_ensure_key_runs_keygen_once(tmp_path):
     assert args == ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "web-vault",
                     "-f", str(priv), "-q"]
     assert kw["creationflags"] == subprocess.CREATE_NO_WINDOW
+
+
+def test_restrict_acl_command(tmp_path, monkeypatch):
+    import pytest
+
+    from web_vault.container.sshkey import restrict_acl
+
+    monkeypatch.setenv("USERNAME", "max")
+    calls = []
+    restrict_acl(tmp_path / "id_ed25519", lambda cmd, **kw: calls.append((cmd, kw)))
+    cmd, kw = calls[0]
+    assert cmd == ["icacls", str(tmp_path / "id_ed25519"), "/inheritance:r", "/grant:r", "max:F"]
+    assert kw["check"] is True and kw["creationflags"] == subprocess.CREATE_NO_WINDOW
+
+    def failing(cmd, **kw):
+        raise subprocess.CalledProcessError(5, cmd)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        restrict_acl(tmp_path / "id_ed25519", failing)
+
+
+def test_forget_host_plain_and_hashed(tmp_path):
+    import base64
+    import hashlib
+    import hmac
+
+    from web_vault.container.sshkey import forget_host
+
+    salt = b"0123456789abcdefghij"
+    digest = hmac.new(salt, b"web-vault-wsl", hashlib.sha1).digest()
+    hashed = f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(digest).decode()} ssh-ed25519 AAAH"
+    kh = tmp_path / "known_hosts"
+    kh.write_text("web-vault-wsl ssh-ed25519 AAAA\nother-host ssh-ed25519 BBBB\n"
+                  f"{hashed}\n# web-vault-wsl comment\n", encoding="utf-8")
+    forget_host(kh, "web-vault-wsl")
+    assert kh.read_text(encoding="utf-8") == "other-host ssh-ed25519 BBBB\n# web-vault-wsl comment\n"
+    forget_host(tmp_path / "missing", "web-vault-wsl")  # no file: nothing to do

@@ -12,9 +12,9 @@ import keyring
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
 
-from web_vault.store import SERVICE
+from web_vault.store import CONTAINER_KEY, SERVICE
 
-KEY_NAME = "__container_key__"
+KEY_NAME = CONTAINER_KEY
 DEFAULT_PORT = 8765
 
 

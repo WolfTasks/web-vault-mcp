@@ -5,6 +5,7 @@ never in a script string or argv. Messages never contain secrets.
 """
 from __future__ import annotations
 
+import re
 import shlex
 import shutil
 import socket
@@ -16,12 +17,26 @@ from dataclasses import dataclass
 from . import autostart, service
 from .config import (ContainerConfig, app_dir, delete_config, delete_key,
                      get_or_create_key, save_config)
-from .sshkey import authorized_line, ensure_key, merge_authorized, strip_authorized
+from web_vault.i18n import MESSAGES, detect_language, t
+
+from .sshkey import (authorized_line, ensure_key, forget_host, key_paths, merge_authorized,
+                     restrict_acl, strip_authorized)
+from .tunnel import HOST_KEY_ALIAS
 
 DEVICE = "web-vault"
 MCP_NAME = "web-vault"
 _AK = "~/.ssh/authorized_keys"
 _MAX_MSG = 200
+PORT_FREE_WAIT = 5.0
+
+# Removal treats "already gone" as success. Decided by stderr/stdout text, because both
+# tools exit with 1 for "absent" and for real failures alike:
+# - incus: "Device doesn't exist" (device already removed) or "Instance not found"
+#   (container deleted, so its device is gone too). "Instance is not running" etc. fail.
+# - claude mcp remove: "No ... MCP server found with name ..." (entry already absent).
+#   "command not found" (claude missing) and incus errors fail.
+_DEVICE_ABSENT = re.compile(r"device (doesn't|does not) exist|instance not found", re.I)
+_MCP_ABSENT = re.compile(r"no\b.*\bmcp server\b.*\bfound|instance not found", re.I)
 
 
 @dataclass
@@ -141,13 +156,19 @@ def _res(res, *secrets: str) -> tuple[bool, str, str]:
     return False, "container.step.failed", _clean(res.err or f"exit {res.code}", *secrets)
 
 
-def _start_service(*, status=service.status, popen=subprocess.Popen,
+def _start_service(port: int | None = None, *, status=service.status, popen=subprocess.Popen,
                    command=autostart.service_command, stop=service.stop_service,
-                   timeout: float = 10, sleep=time.sleep,
+                   last_error=service.read_last_error, clear_error=service.clear_last_error,
+                   port_free=_windows_port_free, timeout: float = 10, sleep=time.sleep,
                    clock=time.monotonic) -> tuple[bool, str]:
     """Restart the service (so new port/distro take effect) and wait until the
-    tunnel is connected. Returns (ok, last tunnel state)."""
+    tunnel is connected. Returns (ok, last tunnel state or start-error reason)."""
     stop()
+    if port is not None:  # the old process may need a moment to release the port
+        free_by = clock() + PORT_FREE_WAIT
+        while not port_free(port) and clock() < free_by:
+            sleep(0.1)
+    clear_error()
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
     popen(command(), creationflags=flags, close_fds=True,
           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -159,6 +180,10 @@ def _start_service(*, status=service.status, popen=subprocess.Popen,
             last = str(st.tunnel)
             if last == "connected":
                 return True, last
+        else:
+            reason = last_error()
+            if reason:
+                return False, reason
         if clock() >= deadline:
             return False, last
         sleep(0.25)
@@ -201,8 +226,14 @@ def _read_authorized(wsl, distro: str) -> str | None:
     return res.out if res.ok else None
 
 
+def state_text(state: str) -> str:
+    """Translated tunnel state / start-error reason; unknown ids stay as they are."""
+    key = f"container.state.{state}"
+    return t(key) if key in MESSAGES[detect_language()] else state
+
+
 def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
-           reg=winreg, start=_start_service, probe=final_probe) -> list[StepResult]:
+           reg=winreg, start=_start_service, probe=final_probe, acl=None) -> list[StepResult]:
     for name in ("distro", "container", "container_user"):
         if not getattr(cfg, name).strip():
             return [StepResult("config", False, "container.step.config_empty", name)]
@@ -216,7 +247,15 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
     state: dict = {}
 
     def s_key():
-        state["pub"] = ensure_key(app_dir() / "ssh", runner)
+        ssh_dir = app_dir() / "ssh"
+        state["pub"] = ensure_key(ssh_dir, runner)
+        try:
+            (acl or (lambda p: restrict_acl(p, runner)))(key_paths(ssh_dir)[0])
+        except (subprocess.CalledProcessError, OSError):
+            return False, "container.step.key_acl_failed", ""
+        # Re-running the setup is the remedy for host_key_changed: forget the old host key,
+        # the tunnel learns the current one on its next connect (accept-new).
+        forget_host(ssh_dir / "known_hosts", HOST_KEY_ALIAS)
         return True, "container.step.ok", ""
 
     def s_authorized():
@@ -255,8 +294,10 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
         return True, "container.step.ok", ""
 
     def s_start():
-        ok, last = start()
-        return (True, "container.step.ok", "") if ok else (False, "container.step.start_failed", last)
+        ok, last = start(port=cfg.port)
+        if ok:
+            return True, "container.step.ok", ""
+        return False, "container.step.start_failed", state_text(last)
 
     def s_probe():
         res = probe(wsl, cfg)
@@ -295,12 +336,18 @@ def remove(wsl, cfg: ContainerConfig, *, backend=None, reg=winreg,
             results.append(StepResult(name, False, "container.step.failed",
                                       _clean(f"{type(exc).__name__}: {exc}")))
 
+    def check(res, absent: re.Pattern) -> None:
+        if not res.ok and not absent.search(f"{res.err}\n{res.out}"):
+            raise _StepError("container.step.failed",
+                             _clean(res.err or res.out or f"exit {res.code}"))
+
     def proxy():
-        wsl.sh(cfg.distro, f"incus config device remove {_ct(cfg)} {DEVICE}")
+        check(wsl.sh(cfg.distro, f"incus config device remove {_ct(cfg)} {DEVICE}"),
+              _DEVICE_ABSENT)
 
     def mcp():
-        wsl.sh(cfg.distro, _in_user(
-            cfg, f"claude mcp remove --scope user {MCP_NAME} </dev/null >/dev/null 2>&1"))
+        check(wsl.sh(cfg.distro, _in_user(
+            cfg, f"claude mcp remove --scope user {MCP_NAME} </dev/null 2>&1")), _MCP_ABSENT)
 
     def authorized():
         text = _read_authorized(wsl, cfg.distro)
@@ -318,5 +365,5 @@ def remove(wsl, cfg: ContainerConfig, *, backend=None, reg=winreg,
     run("authorized_keys", authorized, True)
     run("ssh_files", lambda: shutil.rmtree(app_dir() / "ssh", ignore_errors=True))
     run("connection_key", lambda: delete_key(backend))
-    run("config", delete_config)
+    run("config", lambda: (delete_config(), service.clear_last_error()))
     return results

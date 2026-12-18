@@ -59,3 +59,14 @@ def test_purge_with_dangling_index(fake_keyring, jira_site):
 
 def test_purge_empty_store(fake_keyring):
     assert SiteStore(fake_keyring).purge() == 0
+
+
+def test_purge_removes_container_key(fake_keyring, jira_site):
+    from web_vault.container.config import get_key, get_or_create_key
+
+    store = SiteStore(fake_keyring)
+    store.put(jira_site)
+    get_or_create_key(fake_keyring)
+    assert store.purge() == 1  # still counts sites only
+    assert get_key(fake_keyring) is None
+    assert fake_keyring._data == {}
