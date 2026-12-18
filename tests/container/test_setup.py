@@ -27,9 +27,12 @@ class FsWsl(FakeWsl):
     def __init__(self, **kw):
         super().__init__(**kw)
         self.ak = ""
+        self.fail_read = False
 
     def sh(self, distro, script, *, stdin=None, timeout=30):
-        if script.startswith("cat ~/.ssh/authorized_keys 2>"):
+        if script.startswith("[ ! -e ~/.ssh/authorized_keys ]"):
+            if self.fail_read:
+                return Result(124, "", "timeout")
             self.calls.append((distro, script, stdin))
             return Result(0, self.ak, "")
         if "cat > ~/.ssh/authorized_keys.tmp" in script:
@@ -105,7 +108,7 @@ def fake_runner(cmd, **kw):
 
 def run_setup(w, fake_keyring, reg=None, **kw):
     kw.setdefault("runner", fake_runner)
-    kw.setdefault("start", lambda: True)
+    kw.setdefault("start", lambda: (True, "connected"))
     kw.setdefault("probe", lambda wsl, cfg: StepResult("probe", True, "ok"))
     return setup.set_up(w, CFG, backend=fake_keyring, reg=reg or FakeWinreg(), **kw)
 
@@ -131,7 +134,7 @@ def test_mcp_add_command_key_only_in_stdin(fake_keyring):
     w = healthy_wsl()
     run_setup(w, fake_keyring)
     key = get_key(fake_keyring)
-    inner = ('claude mcp remove --scope user web-vault >/dev/null 2>&1; read -r k; '
+    inner = ('read -r k; claude mcp remove --scope user web-vault </dev/null >/dev/null 2>&1; '
              'claude mcp add --transport http --scope user web-vault '
              'http://127.0.0.1:8765/mcp --header "Authorization: Bearer $k"')
     call = [c for c in w.calls if "claude mcp add" in c[1]][0]
@@ -163,7 +166,7 @@ def test_setup_stops_at_first_error_without_key(fake_keyring):
     w.rules.insert(0, (r"claude mcp add", Result(1, "", "boom")))
     res = run_setup(w, fake_keyring)
     assert res[-1].step == "mcp_add" and not res[-1].ok
-    assert get_key(fake_keyring) not in res[-1].message
+    assert get_key(fake_keyring) not in res[-1].detail
 
 
 def test_setup_error_message_scrubs_key(fake_keyring):
@@ -177,7 +180,7 @@ def test_setup_error_message_scrubs_key(fake_keyring):
 
     w.sh = sh
     res = run_setup(w, fake_keyring)
-    assert not res[-1].ok and get_key(fake_keyring) not in res[-1].message
+    assert not res[-1].ok and get_key(fake_keyring) not in res[-1].detail
 
 
 def test_setup_exceptions_become_step_results(fake_keyring):
@@ -193,19 +196,67 @@ def test_setup_rejects_empty_fields(fake_keyring):
     bad = ContainerConfig("Ubuntu", "", "u", "")
     res = setup.set_up(w, bad, backend=fake_keyring, reg=FakeWinreg())
     assert len(res) == 1 and not res[0].ok and w.calls == []
+    assert res[0].message_key == "container.step.config_empty" and res[0].detail == "container"
 
 
 def test_setup_start_failure(fake_keyring):
-    res = run_setup(healthy_wsl(), fake_keyring, start=lambda: False)
+    res = run_setup(healthy_wsl(), fake_keyring, start=lambda: (False, "refused"))
     assert res[-1].step == "start" and not res[-1].ok
+    assert res[-1].message_key == "container.step.start_failed" and res[-1].detail == "refused"
 
 
-def test_start_service_waits_for_status():
-    seen = []
-    states = iter([None, None, ServiceState(1, "x", "", 8765, 0.0)])
-    ok = setup._start_service(status=lambda: next(states), popen=lambda *a, **k: seen.append(k),
-                              command=lambda: "x", sleep=lambda s: None)
-    assert ok and seen[0]["creationflags"] == 0x00000008 | 0x08000000
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, d):
+        self.t += d
+
+
+def _st(tunnel):
+    return ServiceState(1, tunnel, "", 8765, 0.0)
+
+
+def test_start_service_restarts_and_waits_for_connected():
+    calls, clk = [], Clock()
+    states = iter([None, _st("connecting"), _st("connected")])
+    ok, last = setup._start_service(
+        status=lambda: next(states), stop=lambda: calls.append("stop"),
+        popen=lambda *a, **k: calls.append(("popen", k)), command=lambda: "x",
+        sleep=clk.sleep, clock=clk)
+    assert ok and last == "connected"
+    assert calls[0] == "stop" and calls[1][1]["creationflags"] == 0x00000008 | 0x08000000
+
+
+def test_start_service_fails_with_last_tunnel_state():
+    clk = Clock()
+    ok, last = setup._start_service(
+        status=lambda: _st("port_in_use"), stop=lambda: None, popen=lambda *a, **k: None,
+        command=lambda: "x", sleep=clk.sleep, clock=clk)
+    assert not ok and last == "port_in_use" and clk.t >= 10
+
+
+def test_setup_aborts_when_authorized_keys_unreadable(fake_keyring):
+    w = healthy_wsl(FsWsl)
+    w.ak = "ssh-rsa OTHER me@pc\n"
+    w.fail_read = True
+    res = run_setup(w, fake_keyring)
+    assert res[-1].step == "authorized_keys" and not res[-1].ok
+    assert res[-1].message_key == "container.step.authorized_read_failed"
+    assert w.ak == "ssh-rsa OTHER me@pc\n"
+    assert not any("cat > " in c[1] for c in w.calls)
+
+
+def test_remove_authorized_read_failure_keeps_file(fake_keyring):
+    w = healthy_wsl(FsWsl)
+    w.ak = "ssh-rsa OTHER me@pc\n"
+    w.fail_read = True
+    res = setup.remove(w, CFG, backend=fake_keyring, reg=FakeWinreg(), stop=lambda: False)
+    ak = [r for r in res if r.step == "authorized_keys"][0]
+    assert not ak.ok and w.ak == "ssh-rsa OTHER me@pc\n"
 
 
 def test_remove_all_steps(fake_keyring):
@@ -229,7 +280,7 @@ def test_remove_wsl_stopped_skips(fake_keyring):
     w = healthy_wsl()
     w.running_list = []
     res = setup.remove(w, CFG, backend=fake_keyring, reg=FakeWinreg(), stop=lambda: False)
-    skipped = [r for r in res if r.message.startswith("skipped")]
+    skipped = [r for r in res if r.message_key == "container.step.skipped_wsl_stopped"]
     assert [r.step for r in skipped] == ["proxy_device", "mcp_remove", "authorized_keys"]
     assert w.calls == []
 

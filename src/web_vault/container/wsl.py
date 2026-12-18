@@ -52,7 +52,7 @@ class Wsl:
            timeout: float = 30) -> Result:
         data = stdin.encode("utf-8") if stdin is not None else None
         try:
-            proc = self._call(["-d", distro, "--", "sh", "-c", script],
+            proc = self._call(["-d", distro, "--exec", "sh", "-c", script],
                               input=data, timeout=timeout)
         except subprocess.TimeoutExpired:
             return Result(124, "", "timeout")
