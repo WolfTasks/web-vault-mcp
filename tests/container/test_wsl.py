@@ -35,7 +35,7 @@ def test_sh_passes_stdin_not_argv():
     stub = Stub("grüße".encode(), 0, b"")
     res = Wsl(runner=stub).sh("Ubuntu", "cat > f", stdin="SECRET")
     args, kw = stub.calls[0]
-    assert args == ["wsl.exe", "-d", "Ubuntu", "--", "sh", "-c", "cat > f"]
+    assert args == ["wsl.exe", "-d", "Ubuntu", "--exec", "sh", "-c", "cat > f"]
     assert "SECRET" not in " ".join(args)
     assert kw["input"] == b"SECRET"
     assert res == Result(0, "grüße", "") and res.ok

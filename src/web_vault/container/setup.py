@@ -34,9 +34,18 @@ class Check:
 
 @dataclass
 class StepResult:
+    """message_key is an i18n key (container.step.*); detail is cleaned raw text
+    (stderr, exception, tunnel state, ...) for the {detail} placeholder, may be empty."""
     step: str
     ok: bool
-    message: str
+    message_key: str = "container.step.ok"
+    detail: str = ""
+
+
+class _StepError(Exception):
+    def __init__(self, key: str, detail: str = ""):
+        super().__init__(key)
+        self.key, self.detail = key, detail
 
 
 def _hint(check_id: str, command: str = "") -> Check:
@@ -126,24 +135,33 @@ def _clean(text: str, *secrets: str) -> str:
     return text[:_MAX_MSG]
 
 
-def _res(res, *secrets: str) -> tuple[bool, str]:
-    return (True, "ok") if res.ok else (False, _clean(res.err or f"exit {res.code}", *secrets))
+def _res(res, *secrets: str) -> tuple[bool, str, str]:
+    if res.ok:
+        return True, "container.step.ok", ""
+    return False, "container.step.failed", _clean(res.err or f"exit {res.code}", *secrets)
 
 
 def _start_service(*, status=service.status, popen=subprocess.Popen,
-                   command=autostart.service_command, timeout: float = 10,
-                   sleep=time.sleep) -> bool:
-    if status() is not None:
-        return True
+                   command=autostart.service_command, stop=service.stop_service,
+                   timeout: float = 10, sleep=time.sleep,
+                   clock=time.monotonic) -> tuple[bool, str]:
+    """Restart the service (so new port/distro take effect) and wait until the
+    tunnel is connected. Returns (ok, last tunnel state)."""
+    stop()
     flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
     popen(command(), creationflags=flags, close_fds=True,
           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if status() is not None:
-            return True
+    deadline = clock() + timeout
+    last = "no_status"
+    while True:
+        st = status()
+        if st is not None:
+            last = str(st.tunnel)
+            if last == "connected":
+                return True, last
+        if clock() >= deadline:
+            return False, last
         sleep(0.25)
-    return status() is not None
 
 
 def _http_code(wsl, cfg: ContainerConfig, path: str) -> str:
@@ -162,13 +180,13 @@ def _http_code(wsl, cfg: ContainerConfig, path: str) -> str:
 def final_probe(wsl, cfg: ContainerConfig) -> StepResult:
     ok_code = _http_code(wsl, cfg, "/ok")
     if ok_code == "none":
-        return StepResult("probe", True, "neither curl nor python3 in container; only tunnel checked")
+        return StepResult("probe", True, "container.step.probe_no_tool")
     if ok_code != "200":
-        return StepResult("probe", False, f"/ok returned {ok_code}, expected 200")
+        return StepResult("probe", False, "container.step.probe_ok_code", _clean(ok_code))
     mcp_code = _http_code(wsl, cfg, "/mcp")
     if mcp_code != "401":
-        return StepResult("probe", False, f"/mcp without key returned {mcp_code}, expected 401")
-    return StepResult("probe", True, "ok")
+        return StepResult("probe", False, "container.step.probe_mcp_code", _clean(mcp_code))
+    return StepResult("probe", True)
 
 
 def _write_authorized(wsl, distro: str, text: str):
@@ -177,19 +195,21 @@ def _write_authorized(wsl, distro: str, text: str):
     return wsl.sh(distro, script, stdin=text)
 
 
-def _read_authorized(wsl, distro: str) -> str:
-    return wsl.sh(distro, f"cat {_AK} 2>/dev/null").out
+def _read_authorized(wsl, distro: str) -> str | None:
+    """File content ("" if the file does not exist); None if reading failed."""
+    res = wsl.sh(distro, f"[ ! -e {_AK} ] || cat {_AK}")
+    return res.out if res.ok else None
 
 
 def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
            reg=winreg, start=_start_service, probe=final_probe) -> list[StepResult]:
     for name in ("distro", "container", "container_user"):
         if not getattr(cfg, name).strip():
-            return [StepResult("config", False, f"{name} is empty")]
+            return [StepResult("config", False, "container.step.config_empty", name)]
     who = wsl.sh(cfg.distro, "whoami")
     wsl_user = who.out.strip() if who.ok else ""
     if not wsl_user:
-        return [StepResult("wsl_user", False, "could not determine WSL user")]
+        return [StepResult("wsl_user", False, "container.step.wsl_user_failed")]
     cfg = ContainerConfig(cfg.distro, cfg.container, cfg.container_user, wsl_user, cfg.port)
 
     results: list[StepResult] = []
@@ -197,17 +217,18 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
 
     def s_key():
         state["pub"] = ensure_key(app_dir() / "ssh", runner)
-        return True, "ok"
+        return True, "container.step.ok", ""
 
     def s_authorized():
         line = authorized_line(state["pub"], cfg.port)
-        res = _write_authorized(wsl, cfg.distro,
-                                merge_authorized(_read_authorized(wsl, cfg.distro), line))
-        return _res(res)
+        current = _read_authorized(wsl, cfg.distro)
+        if current is None:
+            return False, "container.step.authorized_read_failed", ""
+        return _res(_write_authorized(wsl, cfg.distro, merge_authorized(current, line)))
 
     def s_conn_key():
         state["key"] = get_or_create_key(backend)
-        return True, "ok"
+        return True, "container.step.ok", ""
 
     def s_proxy():
         ct = _ct(cfg)
@@ -219,7 +240,7 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
         return _res(res)
 
     def s_mcp():
-        inner = (f"claude mcp remove --scope user {MCP_NAME} >/dev/null 2>&1; read -r k; "
+        inner = (f"read -r k; claude mcp remove --scope user {MCP_NAME} </dev/null >/dev/null 2>&1; "
                  f"claude mcp add --transport http --scope user {MCP_NAME} "
                  f'http://127.0.0.1:{cfg.port}/mcp --header "Authorization: Bearer $k"')
         res = wsl.sh(cfg.distro, _in_user(cfg, inner), stdin=state["key"] + "\n")
@@ -227,18 +248,19 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
 
     def s_save():
         save_config(cfg)
-        return True, "ok"
+        return True, "container.step.ok", ""
 
     def s_autostart():
         autostart.enable(autostart.service_command(), reg)
-        return True, "ok"
+        return True, "container.step.ok", ""
 
     def s_start():
-        return (True, "ok") if start() else (False, "service did not start within 10 s")
+        ok, last = start()
+        return (True, "container.step.ok", "") if ok else (False, "container.step.start_failed", last)
 
     def s_probe():
         res = probe(wsl, cfg)
-        return res.ok, res.message
+        return res.ok, res.message_key, res.detail
 
     steps = [("key", s_key), ("authorized_keys", s_authorized),
              ("connection_key", s_conn_key), ("proxy_device", s_proxy),
@@ -246,10 +268,11 @@ def set_up(wsl, cfg: ContainerConfig, *, backend=None, runner=subprocess.run,
              ("autostart", s_autostart), ("start", s_start), ("probe", s_probe)]
     for name, fn in steps:
         try:
-            ok, msg = fn()
+            ok, key, detail = fn()
         except Exception as exc:  # noqa: BLE001 - every failure becomes a step result
-            ok, msg = False, _clean(f"{type(exc).__name__}: {exc}", state.get("key", ""))
-        results.append(StepResult(name, ok, msg))
+            ok, key = False, "container.step.failed"
+            detail = _clean(f"{type(exc).__name__}: {exc}", state.get("key", ""))
+        results.append(StepResult(name, ok, key, detail))
         if not ok:
             break
     return results
@@ -261,25 +284,32 @@ def remove(wsl, cfg: ContainerConfig, *, backend=None, reg=winreg,
 
     def run(name: str, fn, needs_wsl: bool = False) -> None:
         if needs_wsl and cfg.distro not in wsl.running():
-            results.append(StepResult(name, True, "skipped: WSL not running"))
+            results.append(StepResult(name, True, "container.step.skipped_wsl_stopped"))
             return
         try:
             fn()
-            results.append(StepResult(name, True, "ok"))
+            results.append(StepResult(name, True))
+        except _StepError as exc:
+            results.append(StepResult(name, False, exc.key, exc.detail))
         except Exception as exc:  # noqa: BLE001
-            results.append(StepResult(name, False, _clean(f"{type(exc).__name__}: {exc}")))
+            results.append(StepResult(name, False, "container.step.failed",
+                                      _clean(f"{type(exc).__name__}: {exc}")))
 
     def proxy():
         wsl.sh(cfg.distro, f"incus config device remove {_ct(cfg)} {DEVICE}")
 
     def mcp():
         wsl.sh(cfg.distro, _in_user(
-            cfg, f"claude mcp remove --scope user {MCP_NAME} >/dev/null 2>&1"))
+            cfg, f"claude mcp remove --scope user {MCP_NAME} </dev/null >/dev/null 2>&1"))
 
     def authorized():
         text = _read_authorized(wsl, cfg.distro)
+        if text is None:
+            raise _StepError("container.step.authorized_read_failed")
         if text:
-            _write_authorized(wsl, cfg.distro, strip_authorized(text))
+            res = _write_authorized(wsl, cfg.distro, strip_authorized(text))
+            if not res.ok:
+                raise _StepError("container.step.failed", _clean(res.err or f"exit {res.code}"))
 
     run("stop_service", stop)
     run("autostart", lambda: autostart.disable(reg))
