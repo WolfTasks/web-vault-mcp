@@ -32,20 +32,28 @@ class BearerMiddleware:
         await self.app(scope, receive, send)
 
 
-async def _ok(request: Request) -> PlainTextResponse:
-    return PlainTextResponse("web-vault ok")
+def _ok_route(allowed_hosts: list[str]):
+    """/ok without key, but with the same host rule as /mcp (421 like the SDK)."""
+
+    async def ok(request: Request) -> PlainTextResponse:
+        if request.headers.get("host", "") not in allowed_hosts:
+            return PlainTextResponse("Invalid Host header", status_code=421)
+        return PlainTextResponse("web-vault ok")
+
+    return ok
 
 
 def build_app(server: MCPServer, key: str, port: int) -> Starlette:
+    allowed_hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
     app = server.streamable_http_app(
         streamable_http_path=MCP_PATH,
         host="127.0.0.1",
         transport_security=TransportSecuritySettings(
-            allowed_hosts=[f"127.0.0.1:{port}", f"localhost:{port}"],
+            allowed_hosts=allowed_hosts,
             allowed_origins=[f"http://127.0.0.1:{port}", f"http://localhost:{port}"],
         ),
     )
     # Added to the SDK app itself so its lifespan (session manager) keeps running.
-    app.router.routes.insert(0, Route("/ok", _ok, methods=["GET"]))
+    app.router.routes.insert(0, Route("/ok", _ok_route(allowed_hosts), methods=["GET"]))
     app.add_middleware(BearerMiddleware, key=key)
     return app

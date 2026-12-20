@@ -53,6 +53,17 @@ def test_ok_without_key(client):
     assert r.text == "web-vault ok"
 
 
+def test_ok_wrong_host_421(client):
+    # Same host rule as /mcp, so the diagnosis 200 / 401 / 421 from /ok works.
+    r = client.get("/ok", headers={"Host": "example.invalid"})
+    assert r.status_code == 421
+    assert "web-vault" not in r.text
+
+
+def test_ok_localhost_host_allowed(client):
+    assert client.get("/ok", headers={"Host": "localhost:8765"}).status_code == 200
+
+
 def test_mcp_without_key_401(client):
     r = client.post("/mcp", json=INIT, headers=MCP_HEADERS)
     assert r.status_code == 401
