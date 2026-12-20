@@ -412,6 +412,15 @@ def test_remove_reports_failed_incus_and_mcp():
     assert not res["mcp_remove"].ok
 
 
+def test_remove_already_absent_newer_claude_wording_is_ok():
+    # Claude Code 2.1.353 (seen on real WSL): "No MCP server named ... in user scope".
+    from tests.conftest import MemoryKeyring
+    w = healthy_wsl(FsWsl)
+    w.rules.insert(0, (r"claude mcp remove",
+                       Result(1, 'No MCP server named "web-vault" in user scope\n', "")))
+    assert _remove_with(w, MemoryKeyring())["mcp_remove"].ok
+
+
 def test_remove_command_not_found_is_a_failure():
     from tests.conftest import MemoryKeyring
     w = healthy_wsl(FsWsl)

@@ -33,10 +33,12 @@ PORT_FREE_WAIT = 5.0
 # tools exit with 1 for "absent" and for real failures alike:
 # - incus: "Device doesn't exist" (device already removed) or "Instance not found"
 #   (container deleted, so its device is gone too). "Instance is not running" etc. fail.
-# - claude mcp remove: "No ... MCP server found with name ..." (entry already absent).
+# - claude mcp remove: "No ... MCP server found with name ..." or, in newer versions,
+#   "No MCP server named ... in ... scope" (entry already absent).
 #   "command not found" (claude missing) and incus errors fail.
 _DEVICE_ABSENT = re.compile(r"device (doesn't|does not) exist|instance not found", re.I)
-_MCP_ABSENT = re.compile(r"no\b.*\bmcp server\b.*\bfound|instance not found", re.I)
+_MCP_ABSENT = re.compile(r"no\b.*\bmcp server\b.*\bfound|no mcp server named\b|instance not found",
+                         re.I)
 
 
 @dataclass
