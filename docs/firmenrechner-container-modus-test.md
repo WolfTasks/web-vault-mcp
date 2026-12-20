@@ -38,8 +38,8 @@ Aufrufe als `& $WV -m web_vault ...`.
 
 1. Neues Setup installieren (nicht signiert: SmartScreen "Weitere Informationen → Trotzdem
    ausführen"). Klappt es nicht, Meldung notieren.
-   Vorher Claude Code unter Windows beenden: Dessen web-vault-Server (stdio) hält Dateien der
-   Installation offen, und das Setup meldet sonst, dass es Anwendungen nicht schließen konnte.
+   Läuft Claude Code unter Windows, beendet das Setup dessen web-vault-Server (stdio); danach dort
+   `/mcp` neu verbinden. Notieren, falls das Setup trotzdem meldet, es könne Anwendungen nicht schließen.
 2. Im web-vault-Fenster ist der Knopf **"Container-Modus ..."** sichtbar.
 3. In der WSL-Distribution (nicht im Container):
 

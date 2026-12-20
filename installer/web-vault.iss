@@ -66,6 +66,10 @@ Type: filesandordirs; Name: "{app}\python"
 
 [Files]
 Source: "..\build\app\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; Ends Claude Code's stdio servers (python.exe from {app}\python) before update/uninstall.
+; Extracted to {tmp} for updates (the installed version may not have it), kept in {app} for the uninstaller.
+Source: "stop_app_python.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "stop_app_python.py"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\web-vault"; Filename: "{app}\python\pythonw.exe"; Parameters: "-m web_vault gui"; WorkingDir: "{app}"; Comment: "{cm:ManagerComment}"
@@ -81,6 +85,7 @@ Filename: "{app}\python\pythonw.exe"; Parameters: "-m web_vault gui"; WorkingDir
 [Code]
 var
   ClaudeChecked, ClaudeAvailable: Boolean;
+  ServiceWasStopped, ServiceStarted: Boolean;
 
 function RunCmd(const Command: String; var ResultCode: Integer): Boolean;
 begin
@@ -118,15 +123,30 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   ContainerRunValue = 'web-vault-container';
 
+procedure StopAppPython(const Script: String);
+var
+  Code: Integer;
+begin
+  { Claude Code's stdio servers (python.exe -m web_vault serve) have no window, so the Restart
+    Manager cannot close them and the setup would abort. Claude Code reconnects via /mcp. }
+  Exec(ExpandConstant('{app}\python\python.exe'), '-I "' + Script + '" "' + ExpandConstant('{app}\python') + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
   Result := '';
-  { Update: a running container service holds files in python\ (InstallDelete, file copy).
-    Stop it first; errors are ignored (no service, old version without container mode). }
+  { Update: a running container service and Claude Code's stdio servers hold files in python\
+    (InstallDelete, file copy). Stop them first; errors are ignored (no service, older version). }
   if FileExists(ExpandConstant('{app}\python\python.exe')) then
+  begin
+    ServiceWasStopped := RegValueExists(HKCU, RunKey, ContainerRunValue);
     Exec(ExpandConstant('{app}\python\python.exe'), '-m web_vault container stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    ExtractTemporaryFile('stop_app_python.py');
+    StopAppPython(ExpandConstant('{tmp}\stop_app_python.py'));
+  end;
 end;
 
 procedure StartContainerService();
@@ -135,7 +155,15 @@ var
 begin
   { Container mode was set up (autostart value present): start the service again after the update. }
   if RegValueExists(HKCU, RunKey, ContainerRunValue) then
-    Exec(ExpandConstant('{app}\python\pythonw.exe'), '-m web_vault container run', '', SW_HIDE, ewNoWait, Code);
+    if Exec(ExpandConstant('{app}\python\pythonw.exe'), '-m web_vault container run', '', SW_HIDE, ewNoWait, Code) then
+      ServiceStarted := True;
+end;
+
+procedure DeinitializeSetup();
+begin
+  { Update cancelled or failed after the service was stopped: start the (old) service again. }
+  if ServiceWasStopped and not ServiceStarted then
+    StartContainerService();
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -165,4 +193,7 @@ begin
   end;
   if RegValueExists(HKCU, 'Software\web-vault-mcp', 'RegisteredWithClaude') then
     RunCmd('claude mcp remove --scope user web-vault >nul 2>nul', Code);
+  { Last, so purge above could still run: end stdio servers that keep python\ files open. }
+  if FileExists(ExpandConstant('{app}\stop_app_python.py')) then
+    StopAppPython(ExpandConstant('{app}\stop_app_python.py'));
 end;
