@@ -38,6 +38,8 @@ Aufrufe als `& $WV -m web_vault ...`.
 
 1. Neues Setup installieren (nicht signiert: SmartScreen "Weitere Informationen → Trotzdem
    ausführen"). Klappt es nicht, Meldung notieren.
+   Vorher Claude Code unter Windows beenden: Dessen web-vault-Server (stdio) hält Dateien der
+   Installation offen, und das Setup meldet sonst, dass es Anwendungen nicht schließen konnte.
 2. Im web-vault-Fenster ist der Knopf **"Container-Modus ..."** sichtbar.
 3. In der WSL-Distribution (nicht im Container):
 
@@ -114,16 +116,16 @@ andere lesbar".
 Der Verbindungsschlüssel wird über `wsl.exe --exec` und stdin in den MCP-Eintrag im Container
 geschrieben. Es muss geprüft werden, dass er **wirklich ankommt** (nicht leer).
 
-Im Container als der Claude-Benutzer. **Die Ausgabe von `claude mcp get` nicht weitergeben**, sie
-kann den Schlüssel zeigen. Es zählt nur das Ergebnis der zweiten Zeile:
+Im Container als der Claude-Benutzer (zeigt keinen Schlüssel):
 
 ```bash
-claude mcp get web-vault 2>&1 | grep -Eci 'authorization: *bearer +[^ ]{8,}'
+claude mcp list 2>/dev/null | grep web-vault
 ```
 
-Die Ausgabe von `claude mcp get` geht direkt in `grep` und wird nirgends gespeichert; es erscheint
-nur eine Zahl. Erwartet: `1`. Bei `0` ist der Header leer oder fehlt (Befund: Übergabe über `--exec` fehlgeschlagen).
-Ob `claude mcp get` den Header überhaupt zeigt, hängt von der Version ab. Dann gilt der Praxistest:
+Erwartet: `web-vault: http://127.0.0.1:8765/mcp (HTTP) - ✔ Connected`. Ein HTTP-Eintrag ist nur
+"Connected", wenn der Schlüssel stimmt; ohne ihn antwortet der Server mit 401 (Befund: Übergabe über
+`--exec` fehlgeschlagen). `claude mcp get` zeigt den Header in neueren Versionen nur als `[REDACTED]`
+und taugt dafür nicht mehr. Zusätzlich der Praxistest:
 
 1. `claude` im Container starten und `/mcp` öffnen: `web-vault` muss "connected" sein.
 2. Ohne Bearer erreicht man den Server nicht. Diagnose in drei Stufen, im Container:
@@ -144,7 +146,8 @@ In `claude` im Container:
 1. `list_sites` aufrufen lassen: die Seiten aus Windows erscheinen (Namen nicht notieren).
 2. `web_read` auf eine harmlose Seite (GET).
 3. `web_write` gegen ein harmloses Ziel (zum Beispiel Kommentar an einem Testticket): unter
-   **Windows** muss die Bestätigung erscheinen. Einmal ablehnen (es wird nichts gesendet), einmal
+   **Windows** muss die Bestätigung erscheinen (im Container-Modus immer der Windows-Dialog, nie eine
+   Rückfrage im Chat). Einmal ablehnen (es wird nichts gesendet), einmal
    bestätigen.
 
 ## Schritt 5: Docker in WSL
