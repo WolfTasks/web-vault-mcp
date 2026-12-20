@@ -136,6 +136,7 @@ Against Claude itself reading the Credential Manager. The syntax was checked aga
 
 1. If the client supports elicitation (Claude Code), a form shows site, method, URL and the (scrubbed) body; confirm or decline.
 2. Otherwise a Windows dialog opens; the default is "No".
+   In container mode it is always the Windows dialog: a process in the container can read the connection key and could otherwise answer the form itself.
 3. Decline, cancel or error: nothing is sent. Every attempt that reached the confirmation is logged (one line without body in `%LOCALAPPDATA%\web-vault-mcp\audit.log`), except when the elicitation itself fails with an error. Rejections before that (site read-only, path, header or method not allowed) are not logged.
 4. The server follows redirects (3xx) only for GET (same origin, within the base path). After a write it never follows them: Claude gets the status, the Location and a note and can make a new request, which is confirmed again.
 

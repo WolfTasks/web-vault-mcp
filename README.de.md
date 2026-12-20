@@ -136,6 +136,7 @@ Gegen das Auslesen des Anmeldeinformationsspeichers durch Claude selbst. Die Syn
 
 1. Unterstützt der Client Elicitation (Claude Code), erscheint ein Formular mit Seite, Methode, URL und (bereinigtem) Body; bestätigen oder ablehnen.
 2. Sonst öffnet sich ein Windows-Dialog; Vorgabe ist „Nein“.
+   Im Container-Modus kommt immer der Windows-Dialog: Ein Prozess im Container kann den Verbindungsschlüssel lesen und könnte das Formular sonst selbst beantworten.
 3. Ablehnung, Abbruch oder Fehler: es wird nichts gesendet. Protokolliert (eine Zeile ohne Body in `%LOCALAPPDATA%\web-vault-mcp\audit.log`) werden alle Versuche, die bis zur Bestätigung gelangt sind, außer wenn die Elicitation selbst mit einem Fehler scheitert. Ablehnungen davor (Seite schreibgeschützt, Pfad, Header oder Methode nicht erlaubt) werden nicht protokolliert.
 4. Weiterleitungen (3xx) folgt der Server nur bei GET (gleicher Ursprung, innerhalb des Basispfads). Nach einem Schreibzugriff folgt er nie: Claude bekommt Status, Location und einen Hinweis und kann eine neue Anfrage stellen, die erneut bestätigt wird.
 

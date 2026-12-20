@@ -100,7 +100,11 @@ def create_server(
     *,
     dialog: Callable[[str], bool] = windows_dialog,
     audit_path: Path | None = None,
+    elicitation: bool = True,
 ) -> MCPServer:
+    """elicitation=False: writes are always confirmed with the dialog, never by the client.
+    The container mode needs that: a process in the container can read the connection key
+    and could answer its own elicitation."""
     sites = store if store is not None else SiteStore()
     server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS)
 
@@ -145,9 +149,11 @@ def create_server(
     ) -> Elicit[Approval] | _UseDialog:
         """Validate, then ask via elicitation when the client declared it, else defer to dialog."""
         prepared = prepare_write(site, method, path, body, query, headers)
+        if not elicitation:
+            return _UseDialog()
         caps = ctx.client_capabilities
-        elicitation = caps.elicitation if caps is not None else None
-        if elicitation is None or (elicitation.form is None and elicitation.url is not None):
+        can_elicit = caps.elicitation if caps is not None else None
+        if can_elicit is None or (can_elicit.form is None and can_elicit.url is not None):
             return _UseDialog()
         return Elicit(format_summary(prepared.request), Approval)
 

@@ -317,3 +317,26 @@ async def test_write_dialog_summary_is_redacted(store, audit_path, respx_mock):
         )
     assert not result.is_error, text_of(result)
     assert SECRET not in dialog.summaries[0] and "[REDACTED]" in dialog.summaries[0]
+
+
+@MODES
+@NO_EXTRA_ROUTES
+@pytest.mark.parametrize(("answer", "calls"), [(False, 0), (True, 1)])
+async def test_without_elicitation_dialog_decides_even_if_client_can_elicit(
+    store, audit_path, respx_mock, mode, answer, calls
+):
+    """Container mode: a client in the container could approve its own elicitation, so the
+    Windows dialog decides even when the client declares elicitation."""
+    route = respx_mock.post(f"{JIRA}/rest/api/2/issue").respond(201)
+    dialog = FakeDialog(answer)
+    elicit = FakeElicitation("accept")
+    server = create_server(store, dialog=dialog, audit_path=audit_path, elicitation=False)
+    async with Client(server, mode=mode, elicitation_callback=elicit) as client:
+        result = await client.call_tool(
+            "web_write",
+            {"site": "firmen-jira", "method": "POST", "path": "/rest/api/2/issue", "body": {}},
+        )
+    assert elicit.messages == []
+    assert len(dialog.summaries) == 1
+    assert route.call_count == calls
+    assert result.is_error is (not answer)
