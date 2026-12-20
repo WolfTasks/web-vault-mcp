@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 from web_vault.container.sshkey import (
     authorized_line,
@@ -52,7 +53,8 @@ def test_ensure_key_runs_keygen_once(tmp_path):
     assert len(calls) == 1
     args, kw = calls[0]
     priv, _ = key_paths(tmp_path)
-    assert args == ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "web-vault",
+    assert Path(args[0]).stem == "ssh-keygen"
+    assert args[1:] == ["-t", "ed25519", "-N", "", "-C", "web-vault",
                     "-f", str(priv), "-q"]
     assert kw["creationflags"] == subprocess.CREATE_NO_WINDOW
 
@@ -92,3 +94,32 @@ def test_forget_host_plain_and_hashed(tmp_path):
     forget_host(kh, "web-vault-wsl")
     assert kh.read_text(encoding="utf-8") == "other-host ssh-ed25519 BBBB\n# web-vault-wsl comment\n"
     forget_host(tmp_path / "missing", "web-vault-wsl")  # no file: nothing to do
+
+
+def test_openssh_tool_prefers_windows_openssh(tmp_path):
+    from web_vault.container.sshkey import openssh_tool
+    own = tmp_path / "System32" / "OpenSSH" / "ssh.exe"
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"")
+    git_ssh = r"C:\Program Files\Git\usr\bin\ssh.exe"
+    assert openssh_tool("ssh", which=lambda n: git_ssh, system_root=str(tmp_path)) == str(own)
+
+
+def test_openssh_tool_falls_back_to_path(tmp_path):
+    from web_vault.container.sshkey import openssh_tool
+    assert openssh_tool("ssh", which=lambda n: rf"C:\x\{n}.exe",
+                        system_root=str(tmp_path)) == r"C:\x\ssh.exe"
+    assert openssh_tool("ssh", which=lambda n: None, system_root=str(tmp_path)) is None
+
+
+def test_ensure_key_runs_given_keygen(tmp_path):
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        priv, pub = key_paths(tmp_path)
+        priv.write_text("x")
+        pub.write_text(PUB)
+
+    ensure_key(tmp_path, runner, keygen=r"C:\Windows\System32\OpenSSH\ssh-keygen.exe")
+    assert calls[0][0] == r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"

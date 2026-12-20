@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from .config import ContainerConfig
+from .sshkey import openssh_tool
 
 TunnelState = Literal["connecting", "connected", "wsl_stopped", "refused", "port_in_use",
                       "key_rejected", "key_permissions", "host_key_changed", "stopped"]
@@ -21,16 +22,20 @@ WSL_WAIT = 5.0
 
 
 def ssh_command(cfg: ContainerConfig, ip: str, identity_file: Path,
-                known_hosts: Path) -> list[str]:
+                known_hosts: Path, *, exe: str = "ssh.exe") -> list[str]:
     fwd = f"127.0.0.1:{cfg.port}:127.0.0.1:{cfg.port}"
-    # OpenSSH splits -o values on whitespace: quote the path (profile paths may contain
-    # spaces) and use forward slashes so no backslash is read as an escape.
+    # OpenSSH splits -o values on whitespace: use forward slashes so no backslash is read as
+    # an escape, and quote the path only if it has a space (profile paths may). Quotes only
+    # when needed: Git's ssh.exe (MSYS) rejects the escaped quotes as "invalid quotes".
+    kh = Path(known_hosts).as_posix()
+    if any(c.isspace() for c in kh):
+        kh = f'"{kh}"'
     opts = ["IdentitiesOnly=yes", "BatchMode=yes", "ExitOnForwardFailure=yes",
             "ServerAliveInterval=15", "ServerAliveCountMax=3",
             "StrictHostKeyChecking=accept-new",
-            f'UserKnownHostsFile="{Path(known_hosts).as_posix()}"',
+            f"UserKnownHostsFile={kh}",
             f"HostKeyAlias={HOST_KEY_ALIAS}"]
-    cmd = ["ssh.exe", "-N", "-T", "-R", fwd, "-i", str(identity_file)]
+    cmd = [exe, "-N", "-T", "-R", fwd, "-i", str(identity_file)]
     for o in opts:
         cmd += ["-o", o]
     return cmd + [f"{cfg.wsl_user}@{ip}"]
@@ -110,7 +115,8 @@ class TunnelGuard:
             self._on_state("refused", _short(res.err))
             return self._backoff.next_delay(0)
         self._on_state("connecting", "")
-        cmd = ssh_command(cfg, tokens[0], self._key, self._kh)
+        cmd = ssh_command(cfg, tokens[0], self._key, self._kh,
+                          exe=openssh_tool("ssh") or "ssh.exe")
         try:
             proc = self._popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE,

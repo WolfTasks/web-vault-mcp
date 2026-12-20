@@ -20,7 +20,7 @@ from .config import (ContainerConfig, app_dir, delete_config, delete_key,
 from web_vault.i18n import MESSAGES, detect_language, t
 
 from .sshkey import (authorized_line, ensure_key, forget_host, key_paths, merge_authorized,
-                     restrict_acl, strip_authorized)
+                     openssh_tool, restrict_acl, strip_authorized)
 from .tunnel import HOST_KEY_ALIAS
 
 DEVICE = "web-vault"
@@ -107,7 +107,7 @@ def _wsl_port_free(out: str, port: int) -> bool:
     return True
 
 
-def run_checks(wsl, cfg: ContainerConfig, *, which=shutil.which,
+def run_checks(wsl, cfg: ContainerConfig, *, which=openssh_tool,
                status=service.status, port_free=_windows_port_free) -> list[Check]:
     ours = status()
     own_service = ours is not None and ours.port == cfg.port

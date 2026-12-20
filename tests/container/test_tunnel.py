@@ -22,7 +22,7 @@ def test_ssh_command():
     opts = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-o"]
     for o in ("IdentitiesOnly=yes", "BatchMode=yes", "ExitOnForwardFailure=yes",
               "ServerAliveInterval=15", "ServerAliveCountMax=3",
-              "StrictHostKeyChecking=accept-new", 'UserKnownHostsFile="C:/k/known_hosts"',
+              "StrictHostKeyChecking=accept-new", "UserKnownHostsFile=C:/k/known_hosts",
               "HostKeyAlias=web-vault-wsl"):
         assert o in opts
 
@@ -52,6 +52,18 @@ def test_known_hosts_path_with_space_is_one_quoted_value():
     # as OpenSSH splits the option value: the quoted path stays one word
     assert shlex.split(opt[0].split("=", 1)[1]) == [kh.as_posix()]
     assert cmd[cmd.index("-i") + 1] == str(Path("C:/Users/Max Muster/id_ed25519"))
+
+
+def test_known_hosts_path_without_space_is_unquoted():
+    # Git for Windows' ssh.exe (MSYS) rejects the escaped quotes with "invalid quotes".
+    cmd = ssh_command(CFG, "172.20.1.2", KEY, KH)
+    assert all('"' not in a for a in cmd)
+
+
+def test_ssh_command_uses_given_exe():
+    exe = r"C:\Windows\System32\OpenSSH\ssh.exe"
+    assert ssh_command(CFG, "172.20.1.2", KEY, KH, exe=exe)[0] == exe
+    assert ssh_command(CFG, "172.20.1.2", KEY, KH)[0] == "ssh.exe"
 
 
 def test_guard_rejects_str_identity():

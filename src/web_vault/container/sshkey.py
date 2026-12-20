@@ -5,10 +5,23 @@ import base64
 import hashlib
 import hmac
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 COMMENT = "web-vault"
+
+
+def openssh_tool(name: str, *, which=shutil.which, system_root: str | None = None) -> str | None:
+    """Path of an OpenSSH tool (ssh, ssh-keygen), Windows' own OpenSSH first.
+
+    Git for Windows' ssh.exe (MSYS) often comes first in PATH; it parses quoted -o values
+    differently ("invalid quotes") and is not what the checks and the docs assume."""
+    root = system_root if system_root is not None else os.environ.get("SystemRoot", r"C:\Windows")
+    own = Path(root) / "System32" / "OpenSSH" / f"{name}.exe"
+    if own.is_file():
+        return str(own)
+    return which(name)
 
 
 def key_paths(base: Path) -> tuple[Path, Path]:
@@ -16,7 +29,7 @@ def key_paths(base: Path) -> tuple[Path, Path]:
     return priv, priv.with_name("id_ed25519.pub")
 
 
-def ensure_key(base: Path, runner=subprocess.run) -> str:
+def ensure_key(base: Path, runner=subprocess.run, *, keygen: str | None = None) -> str:
     """Return the public key; generate the pair only if missing."""
     priv, pub = key_paths(base)
     if not (priv.exists() and pub.exists()):
@@ -24,7 +37,7 @@ def ensure_key(base: Path, runner=subprocess.run) -> str:
         for p in (priv, pub):
             p.unlink(missing_ok=True)
         runner(
-            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", COMMENT, "-f", str(priv), "-q"],
+            [keygen or openssh_tool("ssh-keygen") or "ssh-keygen", "-t", "ed25519", "-N", "", "-C", COMMENT, "-f", str(priv), "-q"],
             check=True,
             capture_output=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
