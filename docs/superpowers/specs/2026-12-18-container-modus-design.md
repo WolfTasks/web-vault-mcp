@@ -86,7 +86,7 @@ Container (Claude Code)            WSL-Distribution                 Windows (eig
 http://127.0.0.1:8765/mcp ─Incus-Proxy─▶ 127.0.0.1:8765 ◀─ssh -R─ web-vault-Dienst: HTTP-Server 127.0.0.1:8765
    Header: Authorization: Bearer …                                 + Tunnel-Wächter (ssh.exe)
                                                                    Tokens + Schlüssel im Anmeldeinformationsspeicher
-                                                                   Schreib-Bestätigung: Rückfrage im Chat oder Windows-Dialog
+                                                                   Schreib-Bestätigung: immer Windows-Dialog
 ```
 
 Ein einziger Windows-Prozess (`pythonw.exe -m web_vault container`) enthält Server und
@@ -109,8 +109,10 @@ Tunnel-Wächter. Läuft er nicht, ist der Container-Modus aus.
 - **Port:** Standard 8765, im Assistenten einstellbar. Ist der Port unter Windows belegt, beendet sich
   der Dienst mit einer Meldung im Log; das Verwaltungsfenster zeigt sie an. Das verhindert auch eine
   zweite Instanz.
-- Schreib-Bestätigung: wie heute. Bietet der Client Rückfragen im Chat an, kommen sie dort, sonst der
-  Windows-Dialog. Der Dienst läuft im Sitzungskontext des Benutzers, der Dialog erscheint also.
+- Schreib-Bestätigung: immer der Windows-Dialog, nie die Rückfrage im Chat (Elicitation). Geändert nach
+  dem Test auf echtem WSL: Ein Prozess im Container kann den Schlüssel lesen, Elicitation ankündigen und
+  sich die Freigabe selbst erteilen. Der Dienst läuft im Sitzungskontext des Benutzers, der Dialog
+  erscheint also.
 
 ### 2. Tunnel-Wächter
 

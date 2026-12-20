@@ -215,7 +215,8 @@ def _default_app_factory(bearer: str, port: int):
 
     from .http_app import build_app
 
-    return build_app(create_server(), bearer, port)
+    # Never elicitation: the client in the container could approve its own writes.
+    return build_app(create_server(elicitation=False), bearer, port)
 
 
 def run_service(*, config_path: Path | None = None, backend=None, wsl=None,

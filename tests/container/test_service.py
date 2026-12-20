@@ -464,3 +464,20 @@ def test_port_busy_by_other_program_exits_3(appdir, fake_keyring):
                                  port_owner=lambda p: "java.exe", wait=lambda s: None)
     assert rc == 3
     assert service.read_last_error(appdir / "container-last-error.json") == "windows_port_busy"
+
+
+def test_container_server_never_uses_elicitation(monkeypatch):
+    import web_vault.server as server_mod
+    seen = {}
+
+    def fake_create_server(*args, **kwargs):
+        seen.update(kwargs)
+        return server_mod.create_server(*args, **kwargs)
+
+    monkeypatch.setattr(server_mod, "create_server", fake_create_server)
+    monkeypatch.setattr(server_mod, "SiteStore", lambda: None, raising=False)
+    try:
+        service._default_app_factory("k" * 20, 8765)
+    except Exception:  # noqa: BLE001 - only the arguments matter here
+        pass
+    assert seen.get("elicitation") is False
