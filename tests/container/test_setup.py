@@ -378,13 +378,13 @@ def test_key_step_default_acl_uses_icacls_via_runner(fake_keyring, monkeypatch):
 
     def runner(cmd, **kw):
         cmds.append(cmd)
-        if cmd[0] == "ssh-keygen":
+        if Path(cmd[0]).stem == "ssh-keygen":
             fake_runner(cmd, **kw)
 
     setup.set_up(healthy_wsl(), CFG, backend=fake_keyring, reg=FakeWinreg(), runner=runner,
                  start=lambda **k: (True, "connected"),
                  probe=lambda wsl, cfg: StepResult("probe", True, "ok"))
-    assert [c[0] for c in cmds] == ["ssh-keygen", "icacls"]
+    assert [Path(c[0]).stem for c in cmds] == ["ssh-keygen", "icacls"]
     assert cmds[1][-1] == "max:F"
 
 
