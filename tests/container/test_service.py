@@ -396,3 +396,71 @@ def test_service_module_does_not_import_uvicorn():
             "print(bad); sys.exit(1 if bad else 0)")
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+NETSTAT = """
+Aktive Verbindungen
+
+  Proto  Lokale Adresse         Remoteadresse          Status           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              ABHÖREN         1920
+  TCP    127.0.0.1:8765         0.0.0.0:0              ABHÖREN         23972
+  TCP    127.0.0.1:50001        127.0.0.1:8765         HERGESTELLT     777
+"""
+
+
+def fake_runner(outputs: dict):
+    import subprocess
+
+    def run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, outputs[cmd[0]], "")
+    return run
+
+
+def test_port_owner_from_localized_netstat():
+    run = fake_runner({"netstat": NETSTAT, "tasklist": '"wslrelay.exe","23972","Console","1","4.000 K"\n'})
+    assert service.port_owner(8765, runner=run) == "wslrelay.exe"
+
+
+def test_port_owner_unknown():
+    run = fake_runner({"netstat": NETSTAT, "tasklist": "INFORMATION: Keine Tasks.\n"})
+    assert service.port_owner(8765, runner=run) is None
+    assert service.port_owner(9999, runner=fake_runner({"netstat": NETSTAT})) is None
+
+
+def test_port_busy_in_wsl_waits_then_starts(appdir, fake_keyring):
+    """WSL's localhost forwarding (wslrelay.exe) mirrors a WSL listener onto the Windows
+    port: the service reports port_in_use and waits instead of exiting."""
+    get_or_create_key(fake_keyring)
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen()
+    port = blocker.getsockname()[1]
+    path = make_cfg(appdir, port)
+    waits, seen = [], []
+
+    def sleep(seconds):
+        seen.append(service.read_state(appdir / "container-state.json"))
+        waits.append(seconds)
+        if len(waits) == 3:
+            blocker.close()
+
+    rc = service.run_service(config_path=path, backend=fake_keyring, wsl=object(),
+                             guard_factory=FakeGuard, app_factory=lambda k, p: Starlette(),
+                             port_owner=lambda p: "wslrelay.exe", wait=sleep)
+    assert rc == 0
+    assert waits == sorted(waits) and waits[0] < waits[-1]
+    assert all(s is not None and s.tunnel == "port_in_use" for s in seen)
+    assert log_text(appdir).count("busy in WSL") == 1
+    assert service.read_last_error(appdir / "container-last-error.json") is None
+
+
+def test_port_busy_by_other_program_exits_3(appdir, fake_keyring):
+    get_or_create_key(fake_keyring)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        path = make_cfg(appdir, s.getsockname()[1])
+        rc = service.run_service(config_path=path, backend=fake_keyring,
+                                 port_owner=lambda p: "java.exe", wait=lambda s: None)
+    assert rc == 3
+    assert service.read_last_error(appdir / "container-last-error.json") == "windows_port_busy"

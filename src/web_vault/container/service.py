@@ -17,7 +17,7 @@ from typing import Literal
 
 from .config import app_dir, get_key, load_config
 from .sshkey import key_paths
-from .tunnel import TunnelGuard, TunnelState
+from .tunnel import Backoff, TunnelGuard, TunnelState
 from .wsl import Wsl
 
 # uvicorn and the MCP server are imported only where the service really runs, so that
@@ -148,6 +148,48 @@ def stop_service(path: Path | None = None, kill=_taskkill, *, started_of=_proc_s
     return running
 
 
+WSL_RELAY = "wslrelay.exe"
+_LISTEN_REMOTE = ("0.0.0.0:0", "[::]:0")
+
+
+def port_owner(port: int, *, runner=subprocess.run) -> str | None:
+    """Image name of the process listening on the Windows port, None if unknown.
+
+    netstat's state column is localized, so listening rows are found by their remote
+    address (0.0.0.0:0)."""
+    try:
+        out = runner(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True,
+                     timeout=10, creationflags=subprocess.CREATE_NO_WINDOW).stdout or ""
+        pid = next((cols[-1] for cols in (ln.split() for ln in out.splitlines())
+                    if len(cols) >= 5 and cols[0] == "TCP" and cols[1].endswith(f":{port}")
+                    and cols[2] in _LISTEN_REMOTE), None)
+        if pid is None:
+            return None
+        task = runner(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                      capture_output=True, text=True, timeout=10,
+                      creationflags=subprocess.CREATE_NO_WINDOW).stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    first = task.strip().splitlines()[0] if task.strip() else ""
+    return first.split('","')[0].strip('"') if first.startswith('"') else None
+
+
+def busy_in_wsl(port: int, owner=port_owner) -> bool:
+    """True if the Windows port is held by WSL's localhost forwarding (wslrelay.exe),
+    i.e. the port is really taken inside WSL."""
+    name = owner(port)
+    return name is not None and name.lower() == WSL_RELAY
+
+
+def _windows_port_free(port: int) -> bool:
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", port))
+    except OSError:
+        return False
+    return True
+
+
 UVICORN_LOGGER = "uvicorn.error"
 
 
@@ -177,11 +219,13 @@ def _default_app_factory(bearer: str, port: int):
 
 
 def run_service(*, config_path: Path | None = None, backend=None, wsl=None,
-                guard_factory=TunnelGuard, app_factory=_default_app_factory) -> int:
+                guard_factory=TunnelGuard, app_factory=_default_app_factory,
+                port_owner=port_owner, wait=time.sleep) -> int:
     base = app_dir()
     handler = _setup_log(base)
     try:
-        return _run(base, config_path, backend, wsl, guard_factory, app_factory)
+        return _run(base, config_path, backend, wsl, guard_factory, app_factory,
+                    port_owner, wait)
     finally:
         LOGGER.removeHandler(handler)
         logging.getLogger(UVICORN_LOGGER).removeHandler(handler)
@@ -193,7 +237,7 @@ def _fail(base: Path, rc: int, reason: StartError) -> int:
     return rc
 
 
-def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
+def _run(base, config_path, backend, wsl, guard_factory, app_factory, owner, wait) -> int:
     import uvicorn
 
     cfg = load_config(config_path)
@@ -204,13 +248,6 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
     if not bearer:
         LOGGER.error("no connection key stored; run the setup first")
         return _fail(base, 2, "no_key")
-    try:
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", cfg.port))
-    except OSError as exc:
-        LOGGER.error("port %d is not free on Windows: %s", cfg.port, exc)
-        return _fail(base, 3, "windows_port_busy")
-
     state_file = base / STATE_FILE
     last: list[tuple[str, str]] = []
     started = _proc_started(os.getpid()) or 0.0
@@ -224,6 +261,23 @@ def _run(base, config_path, backend, wsl, guard_factory, app_factory) -> int:
                         state_file)
         except Exception as exc:  # noqa: BLE001 - never let a state write kill the tunnel
             LOGGER.error("could not write state file: %s", exc)
+
+    # A listener on 127.0.0.1:<port> inside WSL is mirrored onto the Windows port by WSL's
+    # localhost forwarding (wslrelay.exe). That is "port taken in WSL": wait for it to go
+    # away with growing delays instead of exiting. Anything else on the port is fatal.
+    backoff = Backoff()
+    waiting = False
+    while not _windows_port_free(cfg.port):
+        if not busy_in_wsl(cfg.port, owner):
+            LOGGER.error("port %d is not free on Windows", cfg.port)
+            state_file.unlink(missing_ok=True)
+            return _fail(base, 3, "windows_port_busy")
+        if not waiting:
+            LOGGER.warning("port %d is busy in WSL (mirrored to Windows by %s); waiting",
+                           cfg.port, WSL_RELAY)
+            waiting = True
+        on_state("port_in_use", "")
+        wait(backoff.next_delay(0))
 
     # The guard gets the SSH identity FILE; the bearer goes only to the HTTP app.
     identity_file: Path = key_paths(base / "ssh")[0]
