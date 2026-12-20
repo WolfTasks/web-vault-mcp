@@ -57,6 +57,7 @@ def checks(wsl, **kw):
     kw.setdefault("which", lambda n: "ssh.exe")
     kw.setdefault("status", lambda: None)
     kw.setdefault("port_free", lambda p: True)
+    kw.setdefault("in_wsl", lambda p: False)
     return setup.run_checks(wsl, CFG, **kw)
 
 
@@ -91,6 +92,14 @@ def test_checks_ports_busy_and_own_service():
     own = ServiceState(1, "connected", "", 8765, 0.0)
     res = {c.id: c.ok for c in checks(w, port_free=lambda p: False, status=lambda: own)}
     assert res["port_windows"] and res["port_wsl"]
+
+
+def test_checks_port_mirrored_from_wsl_is_a_wsl_problem():
+    # WSL's localhost forwarding (wslrelay.exe) holds the Windows port for a WSL listener.
+    w = healthy_wsl()
+    w.rules.insert(0, (r"^ss -ltn", Result(0, "h\nLISTEN 0 1 127.0.0.1:8765 0.0.0.0:*\n", "")))
+    res = {c.id: c.ok for c in checks(w, port_free=lambda p: False, in_wsl=lambda p: True)}
+    assert res["port_windows"] is True and res["port_wsl"] is False
 
 
 def test_list_containers_and_default_user():

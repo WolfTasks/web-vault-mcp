@@ -108,7 +108,8 @@ def _wsl_port_free(out: str, port: int) -> bool:
 
 
 def run_checks(wsl, cfg: ContainerConfig, *, which=openssh_tool,
-               status=service.status, port_free=_windows_port_free) -> list[Check]:
+               status=service.status, port_free=_windows_port_free,
+               in_wsl=service.busy_in_wsl) -> list[Check]:
     ours = status()
     own_service = ours is not None and ours.port == cfg.port
     checks: list[Check] = []
@@ -133,7 +134,8 @@ def run_checks(wsl, cfg: ContainerConfig, *, which=openssh_tool,
     else:
         for cid in ("sshd", "incus", "container", "claude"):
             add(False, cid)
-    add(own_service or port_free(cfg.port), "port_windows")
+    # Held by wslrelay.exe = taken inside WSL (localhost forwarding): port_wsl reports it.
+    add(own_service or port_free(cfg.port) or in_wsl(cfg.port), "port_windows")
     if running:
         ss = wsl.sh(cfg.distro, "ss -ltn")
         add(own_service or (ss.ok and _wsl_port_free(ss.out, cfg.port)), "port_wsl")
